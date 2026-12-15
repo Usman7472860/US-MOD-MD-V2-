@@ -51,19 +51,36 @@ function collectFilesRecursive(baseRoot: string, dirPath: string, prefix: string
   }
 }
 
+export interface VirtualZipFile {
+  relPath: string;
+  content: string | Buffer;
+}
+
 export function createProjectZipBuffer(
   rootDir: string,
   rootFolderName: string,
   allowedFiles: string[],
   allowedDirs: string[],
+  virtualFiles: VirtualZipFile[] = [],
 ): Buffer {
   const entries: ZipEntry[] = [];
+  const overriddenPaths = new Set(virtualFiles.map((f) => f.relPath));
+
+  const prefixPath = (rel: string) => (rootFolderName ? `${rootFolderName}/${rel}` : rel);
+
+  for (const vf of virtualFiles) {
+    entries.push({
+      name: prefixPath(vf.relPath),
+      data: typeof vf.content === 'string' ? Buffer.from(vf.content, 'utf8') : vf.content,
+    });
+  }
 
   for (const relFile of allowedFiles) {
+    if (overriddenPaths.has(relFile)) continue;
     const abs = path.resolve(rootDir, relFile);
     if (abs.startsWith(rootDir + path.sep) && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
       entries.push({
-        name: `${rootFolderName}/${relFile}`,
+        name: prefixPath(relFile),
         data: fs.readFileSync(abs),
       });
     }
@@ -72,7 +89,7 @@ export function createProjectZipBuffer(
   for (const relDir of allowedDirs) {
     const abs = path.resolve(rootDir, relDir);
     if (abs.startsWith(rootDir + path.sep) && fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
-      collectFilesRecursive(rootDir, abs, `${rootFolderName}/${relDir}`, entries);
+      collectFilesRecursive(rootDir, abs, prefixPath(relDir), entries);
     }
   }
 

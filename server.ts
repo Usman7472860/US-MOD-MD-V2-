@@ -2,15 +2,14 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { COMMAND_CATALOG, COMMAND_CATEGORIES } from './src/shared/commandCatalog.ts';
 import type { PairingMethod } from './src/shared/types.ts';
 import { waManager } from './server/waManager.ts';
 import { fetchAllMedia, searchYouTubeSong } from './server/downloader.ts';
 import { createProjectZipBuffer } from './server/zipBuilder.ts';
 
-// Supports AI Studio default port 3000 and Pterodactyl / Bot-Hosting.net SERVER_PORT / PORT
-const PORT = Number(process.env.PORT) || Number(process.env.SERVER_PORT) || 3000;
+// Prioritize Bot-Hosting.net / Pterodactyl SERVER_PORT first, then PORT, then local 3000
+const PORT = Number(process.env.SERVER_PORT) || Number(process.env.PORT) || 3000;
 const app = express();
 
 app.set('trust proxy', 1);
@@ -277,14 +276,39 @@ app.post('/api/keepalive/ping', async (_req, res) => {
   res.json({ keepAlive });
 });
 
-// Download complete US MOD MD V2 deployable source code ZIP (Bot-Hosting.net & VPS ready)
+// Download complete ultra-lean US MOD MD V2 deployable ZIP (pre-built dist + 6 tiny deps for Bot-Hosting.net)
 app.get('/api/download-zip', (_req, res) => {
   try {
+    const leanPackageJson = JSON.stringify(
+      {
+        name: 'us-mod-md-v2',
+        private: true,
+        version: '2.0.0',
+        type: 'module',
+        description: 'US MOD MD V2 — Fast Lite Multi-Session WhatsApp Bot by M Usman Chachar',
+        engines: {
+          node: '>=20.0.0',
+        },
+        scripts: {
+          start: 'node server.ts',
+        },
+        dependencies: {
+          '@hapi/boom': '^10.0.1',
+          '@whiskeysockets/baileys': '^7.2.1',
+          dotenv: '^17.2.3',
+          express: '^4.21.2',
+          pino: '^10.4.0',
+          qrcode: '^1.5.4',
+        },
+      },
+      null,
+      2,
+    );
+
     const zipBuffer = createProjectZipBuffer(
       process.cwd(),
-      'us-mod-md-v2',
+      '',
       [
-        'package.json',
         'tsconfig.json',
         'vite.config.ts',
         'index.html',
@@ -296,7 +320,8 @@ app.get('/api/download-zip', (_req, res) => {
         'firebase-blueprint.json',
         'firestore.rules',
       ],
-      ['server', 'src', 'public'],
+      ['dist', 'server', 'src', 'public'],
+      [{ relPath: 'package.json', content: `${leanPackageJson}\n` }],
     );
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="us-mod-md-v2.zip"');
@@ -312,16 +337,22 @@ app.get('/api/download-zip', (_req, res) => {
 async function bootstrap() {
   const distDir = path.resolve(process.cwd(), 'dist');
   const distIndex = path.join(distDir, 'index.html');
+  const hasViteInstalled = fs.existsSync(path.resolve(process.cwd(), 'node_modules/vite'));
   const useStaticDist =
-    process.env.NODE_ENV === 'production' ||
-    (Boolean(process.env.SERVER_PORT) && fs.existsSync(distIndex));
+    fs.existsSync(distIndex) &&
+    (process.env.NODE_ENV === 'production' ||
+      Boolean(process.env.SERVER_PORT) ||
+      !hasViteInstalled);
 
-  if (useStaticDist && fs.existsSync(distIndex)) {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+  if (useStaticDist) {
+    app.use(express.static(distDir, { maxAge: '1d' }));
+    app.use('/assets', express.static(path.resolve(process.cwd(), 'public/assets'), { maxAge: '7d' }));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
       res.sendFile(distIndex);
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -333,7 +364,9 @@ async function bootstrap() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`US MOD MD V2 Multi-Session WhatsApp Bot listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `US MOD MD V2 listening on http://0.0.0.0:${PORT} (${useStaticDist ? 'static production' : 'vite dev'})`,
+    );
     waManager.autoRestoreSavedSessions().catch(() => {});
   });
 }

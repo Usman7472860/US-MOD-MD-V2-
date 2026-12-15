@@ -26,17 +26,13 @@ OWNER     ~ M USMAN CHACHAR
 
 ---
 
-## Deploying on Bot-Hosting.net (Node.js Panel)
+## Deploying on Bot-Hosting.net (Ultra-Light ~60 MB Storage)
 
-1. Click **Download ZIP** in the US MOD MD V2 dashboard to download `us-mod-md-v2.zip` (or clone this GitHub repository).
-2. Upload and extract the files into the root folder of your **Bot-Hosting.net** server.
+1. Click **Download ZIP** in the US MOD MD V2 dashboard to download the pre-built `us-mod-md-v2.zip` (includes compiled `dist/` + lean 6-package `package.json` — no Vite, no Firebase SDK, no esbuild needed!).
+2. In your **Bot-Hosting.net** panel → **Files**, delete old `node_modules` and old files first (keep `.wa_sessions` if you want to preserve paired sessions), then upload & **Unarchive** the new ZIP.
 3. In the **Startup** tab, select **Node.js 22+**.
-4. Set the startup command:
-   ```bash
-   npm install --no-fund --no-audit --legacy-peer-deps && npm run build && NODE_ENV=production npm start
-   ```
-5. The server automatically binds `process.env.SERVER_PORT` or `process.env.PORT` (defaults to `3000` locally) and allows your Bot-Hosting.net preview domain automatically.
-6. Open your Bot-Hosting.net URL to pair via **8-Digit Pair Code** or **QR Code**.
+4. Keep the default start command (`npm install --no-fund --no-audit --legacy-peer-deps && exec npm start`) — installs only 6 tiny packages in ~10 seconds and boots `node server.ts` instantly on `0.0.0.0:$SERVER_PORT` with under 100 MB storage.
+5. Open your `*.apps.bot-hosting.cloud` URL to pair via **8-Digit Pair Code** or **QR Code**.
 
 ---
 
