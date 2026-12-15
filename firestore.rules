@@ -1,0 +1,206 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVE HELPERS ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'muhammadusmanchachar16@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() <= 80 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBotLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'category', 'sessionId', 'sessionLabel',
+          'sender', 'command', 'preview', 'status', 'source', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'category', 'sessionId', 'sessionLabel',
+          'sender', 'command', 'preview', 'status', 'source', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.category in ['antidelete', 'viewonce', 'status', 'download', 'command'] &&
+        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64 &&
+        data.sessionId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.sessionLabel is string && data.sessionLabel.size() <= 60 &&
+        data.sender is string && data.sender.size() <= 80 &&
+        data.command is string && data.command.size() <= 60 &&
+        data.preview is string && data.preview.size() <= 400 &&
+        data.status in ['ok', 'error', 'blocked'] &&
+        data.source in ['whatsapp', 'tester', 'web'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDownloadItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'platform', 'title', 'author',
+          'sourceUrl', 'mediaType', 'requestedBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'platform', 'title', 'author',
+          'sourceUrl', 'mediaType', 'requestedBy', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.platform in ['tiktok', 'youtube', 'instagram', 'facebook', 'pinterest', 'twitter', 'other'] &&
+        data.title is string && data.title.size() <= 200 &&
+        data.author is string && data.author.size() <= 80 &&
+        data.sourceUrl is string && data.sourceUrl.size() <= 500 &&
+        data.mediaType in ['video', 'audio', 'image'] &&
+        data.requestedBy is string && data.requestedBy.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSessionSnapshot(data, docId) {
+      return data.keys().hasAll([
+          'ownerId', 'sessionId', 'label', 'phoneSuffix', 'botName', 'prefix',
+          'mode', 'autoStatusView', 'autoStatusReact', 'autoStatusSave',
+          'antiDelete', 'antiViewOnce', 'status', 'commandsExecuted',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'sessionId', 'label', 'phoneSuffix', 'botName', 'prefix',
+          'mode', 'autoStatusView', 'autoStatusReact', 'autoStatusSave',
+          'antiDelete', 'antiViewOnce', 'status', 'commandsExecuted',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.sessionId is string && data.sessionId.size() >= 3 && data.sessionId.size() <= 40 &&
+        data.sessionId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.sessionId == docId &&
+        data.label is string && data.label.size() <= 40 &&
+        data.phoneSuffix is string && data.phoneSuffix.size() <= 12 &&
+        data.botName is string && data.botName.size() <= 32 &&
+        data.prefix is string && data.prefix.size() >= 1 && data.prefix.size() <= 2 &&
+        data.mode in ['public', 'private', 'groups_only'] &&
+        data.autoStatusView is bool &&
+        data.autoStatusReact is bool &&
+        data.autoStatusSave is bool &&
+        data.antiDelete is bool &&
+        data.antiViewOnce is bool &&
+        data.status is string && data.status.size() <= 24 &&
+        data.commandsExecuted is number && data.commandsExecuted >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(adminId) && isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId && incoming().createdAt == request.time && isAdmin();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(adminId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOwner(userId);
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(userId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+    }
+
+    match /bot_logs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(logId) && isValidBotLog(incoming()) &&
+        incoming().createdAt == request.time && isAdmin();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(logId) && isAdmin();
+    }
+
+    match /download_history/{downloadId} {
+      allow get: if isVerified() && isValidId(downloadId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(downloadId) && isValidDownloadItem(incoming()) &&
+        incoming().createdAt == request.time && isAdmin();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(downloadId) && isAdmin();
+    }
+
+    match /session_snapshots/{sessionId} {
+      allow get: if isVerified() && isValidId(sessionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(sessionId) && isValidSessionSnapshot(incoming(), sessionId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() && isValidId(sessionId) && isValidSessionSnapshot(incoming(), sessionId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'phoneSuffix', 'botName', 'prefix', 'mode',
+          'autoStatusView', 'autoStatusReact', 'autoStatusSave',
+          'antiDelete', 'antiViewOnce', 'status', 'commandsExecuted', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(sessionId) && isAdmin();
+    }
+  }
+}

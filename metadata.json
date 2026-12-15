@@ -1,0 +1,6 @@
+{
+  "name": "LinkWA — Multi-Session WhatsApp Bot",
+  "description": "24/7 Multi-Device WhatsApp bot platform with live Pair Code and QR pairing portal, multi-session manager, and 240+ built-in commands.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

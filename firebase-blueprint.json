@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with strict owner/admin PII isolation.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "BotLogEntry": {
+      "title": "BotLogEntry",
+      "description": "Saved US MOD MD V2 bot event log for Anti-Delete, View-Once, Status, Downloads, and Commands.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["antidelete", "viewonce", "status", "download", "command"]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "sender": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ok", "error", "blocked"]
+        },
+        "source": {
+          "type": "string",
+          "enum": ["whatsapp", "tester", "web"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "category",
+        "sessionId",
+        "sessionLabel",
+        "sender",
+        "command",
+        "preview",
+        "status",
+        "source",
+        "createdAt"
+      ]
+    },
+    "DownloadHistoryItem": {
+      "title": "DownloadHistoryItem",
+      "description": "Saved record of an All-in-One Media Downloader fetch from WhatsApp or the web studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["tiktok", "youtube", "instagram", "facebook", "pinterest", "twitter", "other"]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["video", "audio", "image"]
+        },
+        "requestedBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "platform",
+        "title",
+        "author",
+        "sourceUrl",
+        "mediaType",
+        "requestedBy",
+        "createdAt"
+      ]
+    },
+    "SessionSnapshot": {
+      "title": "SessionSnapshot",
+      "description": "Non-secret backup snapshot of a US MOD MD V2 multi-session configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "phoneSuffix": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "botName": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "prefix": {
+          "type": "string",
+          "maxLength": 2
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["public", "private", "groups_only"]
+        },
+        "autoStatusView": {
+          "type": "boolean"
+        },
+        "autoStatusReact": {
+          "type": "boolean"
+        },
+        "autoStatusSave": {
+          "type": "boolean"
+        },
+        "antiDelete": {
+          "type": "boolean"
+        },
+        "antiViewOnce": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "commandsExecuted": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "sessionId",
+        "label",
+        "phoneSuffix",
+        "botName",
+        "prefix",
+        "mode",
+        "autoStatusView",
+        "autoStatusReact",
+        "autoStatusSave",
+        "antiDelete",
+        "antiViewOnce",
+        "status",
+        "commandsExecuted",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator UIDs."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profiles isolated to owner and admin."
+    },
+    "/bot_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BotLogEntry" },
+      "description": "Admin-persisted US MOD MD V2 logs for Anti-Delete, View-Once, Status, Downloads, and Commands."
+    },
+    "/download_history/{downloadId}": {
+      "schema": { "$ref": "#/entities/DownloadHistoryItem" },
+      "description": "Saved media download history for Admin audit and re-access."
+    },
+    "/session_snapshots/{sessionId}": {
+      "schema": { "$ref": "#/entities/SessionSnapshot" },
+      "description": "Non-secret multi-session configuration snapshots synced by Admin."
+    }
+  }
+}

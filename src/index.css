@@ -1,0 +1,38 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-obsidian-950: #070B0E;
+  --color-obsidian-900: #0C1217;
+  --color-obsidian-850: #0E151B;
+  --color-obsidian-800: #131D25;
+  --color-obsidian-700: #1D2B36;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #070B0E;
+    color: #F1F5F9;
+    scroll-behavior: smooth;
+    letter-spacing: 0.005em;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.obsidian-grid-bg {
+  background-image: radial-gradient(circle at 18% -10%, rgba(16, 185, 129, 0.09), transparent 44%),
+    radial-gradient(circle at 86% 0%, rgba(52, 211, 153, 0.05), transparent 38%);
+}
