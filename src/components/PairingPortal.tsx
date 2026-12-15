@@ -194,14 +194,14 @@ export function PairingPortal({
             </div>
           </div>
 
-          <div className="lg:col-span-5 relative min-h-[210px] lg:min-h-full bg-[#070B0E] border-t lg:border-t-0 lg:border-l border-[#1D2B36]">
+          <div className="lg:col-span-5 relative min-h-[240px] lg:min-h-full bg-[#070B0E] border-t lg:border-t-0 lg:border-l border-[#1D2B36]">
             {!heroImgFailed ? (
               <img
-                src="/assets/us-mod-md-v2-owner.png"
-                alt="US MOD MD V2 Official Owner Banner — M Usman Chachar"
+                src="/assets/us-mod-md-v2-owner-pic.jpg"
+                alt="US MOD MD V2 — Owner M Usman Chachar"
                 referrerPolicy="no-referrer"
                 onError={() => setHeroImgFailed(true)}
-                className="w-full h-full object-cover block"
+                className="w-full h-full object-cover object-[center_20%] block"
               />
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0B1418] via-[#070B0E] to-emerald-950/30 p-6">
@@ -210,7 +210,7 @@ export function PairingPortal({
                 </span>
               </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#070B0E]/90 via-transparent to-transparent pointer-events-none" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#070B0E]/95 via-[#070B0E]/20 to-transparent pointer-events-none" />
             <div className="absolute bottom-3 left-4 right-4 flex items-end justify-between gap-2 text-[11px] font-mono">
               <div className="leading-tight text-slate-200 min-w-0">
                 <div className="text-emerald-400 font-semibold truncate">
@@ -221,11 +221,11 @@ export function PairingPortal({
                 </div>
               </div>
               <a
-                href="/assets/us-mod-md-v2-owner.png"
-                download="us-mod-md-v2-owner.png"
+                href="/assets/us-mod-md-v2-owner-pic.jpg"
+                download="us-mod-md-v2-owner-pic.jpg"
                 className="px-2.5 py-1 rounded-md bg-[#0E151B]/90 border border-[#1D2B36] hover:border-emerald-500/60 font-mono text-[11px] text-emerald-400 whitespace-nowrap shrink-0 transition-colors"
               >
-                Save Owner PNG
+                Save Owner Pic
               </a>
             </div>
           </div>

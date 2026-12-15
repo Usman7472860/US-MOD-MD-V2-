@@ -57,7 +57,7 @@ const QUICK_TESTS = [
 ];
 
 const PAGE_SIZE = 50;
-const HERO_ART = '/assets/us-mod-md-v2-owner.png';
+const HERO_ART = '/assets/us-mod-md-v2-owner-pic.jpg';
 const EMBLEM_ART = '/assets/us-mod-md-v2-badge.png';
 
 function shortCategoryKey(cat: CommandCategory): string {
@@ -276,7 +276,7 @@ export function CommandsExplorer({
                         onError={() =>
                           setImgErrors((prev) => ({ ...prev, [artKey]: true }))
                         }
-                        className="w-full h-full object-cover block"
+                        className="w-full h-full object-cover object-[center_20%] block"
                       />
                     ) : (
                       <div className="w-full h-full bg-gradient-to-br from-[#0B171D] via-[#070B0E] to-[#06241B]" />
@@ -474,7 +474,7 @@ export function CommandsExplorer({
                                           [errKey]: true,
                                         }))
                                       }
-                                      className="w-full h-full object-cover block"
+                                      className="w-full h-full object-cover object-[center_20%] block"
                                     />
                                   ) : (
                                     <div className="w-full h-full bg-gradient-to-br from-[#0B171D] to-[#06241B]" />

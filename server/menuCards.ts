@@ -24,7 +24,7 @@ import type { CommandExecutionContext } from './commandEngine.ts';
 
 const HERO_IMG_PATH = path.resolve(
   process.cwd(),
-  'public/assets/us-mod-md-v2-owner.png',
+  'public/assets/us-mod-md-v2-owner-pic.jpg',
 );
 const EMBLEM_IMG_PATH = path.resolve(
   process.cwd(),

@@ -27,6 +27,7 @@ import type {
 } from './shared/types.ts';
 import {
   auth,
+  isFirebaseConfigured,
   saveBotLogToVault,
   saveDownloadToVault,
   signInWithGoogle,
@@ -84,7 +85,7 @@ export default function App() {
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [statuses, setStatuses] = useState<CapturedStatusMeta[]>([]);
   const [keepAlive, setKeepAlive] = useState<KeepAliveStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
   // Keep refs for SSE auto-archive without re-subscribing EventSource
@@ -97,13 +98,34 @@ export default function App() {
     adminUidRef.current = isAdmin && authUser ? authUser.uid : null;
   }, [isAdmin, authUser]);
 
-  // Ensure dark class is set on document root for Obsidian aesthetic
+  // Ensure dark class and dynamic canonical SEO URL are set on document root
   useEffect(() => {
     document.documentElement.classList.add('dark');
+    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'canonical';
+      document.head.appendChild(link);
+    }
+    link.href = canonicalUrl;
+
+    let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (!ogUrl) {
+      ogUrl = document.createElement('meta');
+      ogUrl.setAttribute('property', 'og:url');
+      document.head.appendChild(ogUrl);
+    }
+    ogUrl.content = canonicalUrl;
   }, []);
 
-  // Subscribe to Firebase Auth state
+  // Subscribe to Firebase Auth state (or unlock local self-hosted console when standalone)
   useEffect(() => {
+    if (!auth || !isFirebaseConfigured) {
+      setIsAdmin(true);
+      setAuthReady(true);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
       if (user) {
@@ -359,7 +381,8 @@ export default function App() {
 
   const onlineSessions = sessions.filter((s) => s.status === 'connected').length;
   const activeNavItem = ALL_NAV_ITEMS.find((n) => n.id === activeTab) ?? PUBLIC_NAV_ITEMS[0];
-  const requiresAdminGate = activeNavItem.adminOnly && (!authUser || !isAdmin);
+  const requiresAdminGate =
+    isFirebaseConfigured && activeNavItem.adminOnly && (!authUser || !isAdmin);
 
   function renderNavButton(item: NavItem, onSelect?: () => void) {
     const Icon = item.icon;
@@ -402,7 +425,12 @@ export default function App() {
     <div className="min-h-screen flex bg-[#070B0E] obsidian-grid-bg text-[#F1F5F9]">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#0C1217] border-r border-[#1D2B36]">
-        <div className="h-16 px-5 flex items-center justify-between border-b border-[#1D2B36]">
+        <div className="h-16 px-5 flex items-center gap-3 border-b border-[#1D2B36]">
+          <img
+            src="/assets/us-mod-md-v2-owner-pic.jpg"
+            alt="M Usman Chachar"
+            className="w-8 h-8 rounded-full object-cover object-[center_20%] border border-[#10B981]/60 shrink-0"
+          />
           <span className="font-display text-base font-extrabold tracking-tight text-[#F1F5F9] whitespace-nowrap shrink-0">
             US MOD <span className="text-[#34D399]">MD V2</span>
           </span>
@@ -461,9 +489,16 @@ export default function App() {
           />
           <div className="relative w-64 max-w-[82vw] bg-[#0C1217] border-r border-[#1D2B36] flex flex-col">
             <div className="h-16 px-5 flex items-center justify-between border-b border-[#1D2B36]">
-              <span className="font-display text-base font-extrabold tracking-tight text-[#F1F5F9]">
-                US MOD <span className="text-[#34D399]">MD V2</span>
-              </span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src="/assets/us-mod-md-v2-owner-pic.jpg"
+                  alt="M Usman Chachar"
+                  className="w-8 h-8 rounded-full object-cover object-[center_20%] border border-[#10B981]/60 shrink-0"
+                />
+                <span className="font-display text-base font-extrabold tracking-tight text-[#F1F5F9] truncate">
+                  US MOD <span className="text-[#34D399]">MD V2</span>
+                </span>
+              </div>
               <button
                 type="button"
                 aria-label="Close navigation menu"
@@ -543,31 +578,33 @@ export default function App() {
               <span>{downloadingZip ? 'Preparing...' : 'Download ZIP'}</span>
             </button>
 
-            {authReady && authUser ? (
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleSignOut}
-                title={authUser.email || 'Signed in'}
-                className="h-9 px-3 rounded-lg border border-[#1D2B36] text-[#CBD5E1] hover:bg-[#131D25] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ShieldCheck className={`w-3.5 h-3.5 ${isAdmin ? 'text-[#34D399]' : 'text-[#8FA3B3]'}`} />
-                <span className="hidden md:inline max-w-[120px] truncate">
-                  {isAdmin ? 'Admin' : authUser.displayName || 'Account'}
-                </span>
-                <LogOut className="w-3.5 h-3.5 text-[#8FA3B3]" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleGoogleSignIn}
-                className="h-9 px-3 rounded-lg border border-[#1D2B36] text-[#CBD5E1] hover:bg-[#131D25] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5 text-[#34D399]" />
-                <span>Admin Sign In</span>
-              </button>
-            )}
+            {isFirebaseConfigured ? (
+              authReady && authUser ? (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleSignOut}
+                  title={authUser.email || 'Signed in'}
+                  className="h-9 px-3 rounded-lg border border-[#1D2B36] text-[#CBD5E1] hover:bg-[#131D25] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ShieldCheck className={`w-3.5 h-3.5 ${isAdmin ? 'text-[#34D399]' : 'text-[#8FA3B3]'}`} />
+                  <span className="hidden md:inline max-w-[120px] truncate">
+                    {isAdmin ? 'Admin' : authUser.displayName || 'Account'}
+                  </span>
+                  <LogOut className="w-3.5 h-3.5 text-[#8FA3B3]" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleGoogleSignIn}
+                  className="h-9 px-3 rounded-lg border border-[#1D2B36] text-[#CBD5E1] hover:bg-[#131D25] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-[#34D399]" />
+                  <span>Admin Sign In</span>
+                </button>
+              )
+            ) : null}
 
             <button
               type="button"
@@ -666,6 +703,12 @@ export default function App() {
           ) : activeTab === 'vault' && authUser ? (
             <SavedLogsVault
               adminUid={authUser.uid}
+              liveLogs={logs}
+              recentStatuses={statuses}
+            />
+          ) : activeTab === 'vault' ? (
+            <SavedLogsVault
+              adminUid="local_host"
               liveLogs={logs}
               recentStatuses={statuses}
             />

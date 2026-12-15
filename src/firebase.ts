@@ -22,7 +22,9 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import type { FirebaseApp } from 'firebase/app';
+import type { Auth } from 'firebase/auth';
+import type { Firestore } from 'firebase/firestore';
 import type {
   ActivityLogEntry,
   BotSessionInfo,
@@ -32,9 +34,41 @@ import type {
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'muhammadusmanchachar16@gmail.com';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+interface FirebaseAppletConfig {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  appId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  firestoreDatabaseId?: string;
+}
+
+const configModules = import.meta.glob<{ default?: FirebaseAppletConfig }>(
+  '../firebase-applet-config.json',
+  { eager: true },
+);
+const loadedConfig = Object.values(configModules)[0]?.default;
+export const isFirebaseConfigured = Boolean(loadedConfig?.apiKey && loadedConfig?.projectId);
+
+let app: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured && loadedConfig) {
+  try {
+    app = initializeApp(loadedConfig);
+    dbInstance = loadedConfig.firestoreDatabaseId
+      ? getFirestore(app, loadedConfig.firestoreDatabaseId)
+      : getFirestore(app);
+    authInstance = getAuth(app);
+  } catch (err) {
+    console.warn('Firebase initialization skipped:', err);
+  }
+}
+
+export const db = dbInstance;
+export const auth = authInstance;
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -72,13 +106,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -92,6 +126,7 @@ export function handleFirestoreError(
 
 // Startup connectivity verification against Firestore Enterprise DB
 async function testConnection() {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -108,17 +143,19 @@ function sanitizeDocId(raw: string): string {
 }
 
 export async function signInWithGoogle() {
+  if (!auth) throw new Error('Firebase Auth is not configured on this standalone host.');
   return signInWithPopup(auth, googleProvider);
 }
 
 export async function signOutUser() {
+  if (!auth) return;
   return signOut(auth);
 }
 
 export async function verifyIsAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
   if (user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL) return true;
-  const path = `admins/${user.uid}`;
+  if (!db) return false;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -128,7 +165,7 @@ export async function verifyIsAdmin(user: User | null): Promise<boolean> {
 }
 
 export async function syncUserProfile(user: User): Promise<void> {
-  if (!user.emailVerified || !user.email) return;
+  if (!db || !user.emailVerified || !user.email) return;
   const userDocRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
   try {
@@ -192,6 +229,7 @@ export interface CloudDownloadRecord {
 }
 
 export async function saveBotLogToVault(uid: string, entry: ActivityLogEntry): Promise<void> {
+  if (!db) return;
   const safeId = sanitizeDocId(`log_${entry.id}`);
   const path = `bot_logs/${safeId}`;
   try {
@@ -217,6 +255,7 @@ export async function fetchCloudLogs(
   categoryFilter: 'all' | LogCategory = 'all',
   maxItems = 60,
 ): Promise<CloudBotLogRecord[]> {
+  if (!db) return [];
   const path = 'bot_logs';
   try {
     const col = collection(db, path);
@@ -249,6 +288,7 @@ export async function fetchCloudLogs(
 }
 
 export async function deleteCloudLog(logId: string): Promise<void> {
+  if (!db) return;
   const path = `bot_logs/${logId}`;
   try {
     await deleteDoc(doc(db, 'bot_logs', logId));
@@ -262,6 +302,7 @@ export async function saveDownloadToVault(
   result: DownloadFetchResult,
   requestedBy: string,
 ): Promise<void> {
+  if (!db) return;
   const safeId = sanitizeDocId(`dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const path = `download_history/${safeId}`;
   try {
@@ -281,6 +322,7 @@ export async function saveDownloadToVault(
 }
 
 export async function fetchCloudDownloads(maxItems = 40): Promise<CloudDownloadRecord[]> {
+  if (!db) return [];
   const path = 'download_history';
   try {
     const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxItems));
@@ -306,6 +348,7 @@ export async function fetchCloudDownloads(maxItems = 40): Promise<CloudDownloadR
 }
 
 export async function deleteCloudDownload(id: string): Promise<void> {
+  if (!db) return;
   const path = `download_history/${id}`;
   try {
     await deleteDoc(doc(db, 'download_history', id));
@@ -318,6 +361,7 @@ export async function syncSessionSnapshotToVault(
   uid: string,
   session: BotSessionInfo,
 ): Promise<void> {
+  if (!db) return;
   const safeId = sanitizeDocId(session.id).slice(0, 40);
   const path = `session_snapshots/${safeId}`;
   const docRef = doc(db, 'session_snapshots', safeId);
