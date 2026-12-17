@@ -5,11 +5,14 @@ import { EventEmitter } from 'node:events';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  S_WHATSAPP_NET,
   downloadContentFromMessage,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
+  getBinaryNodeChild,
   getInteractiveResponse,
+  jidNormalizedUser,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
   type DownloadableMessage,
@@ -23,6 +26,7 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import { COMMAND_CATALOG } from '../src/shared/commandCatalog.ts';
 import {
+  BOT_BRAND_NAME,
   BOT_OWNER_NAME,
   type ActivityLogEntry,
   type BotSessionInfo,
@@ -32,9 +36,9 @@ import {
   type PairingMethod,
   type SessionSettings,
 } from '../src/shared/types.ts';
-import { executeBotCommand } from './commandEngine.ts';
+import { executeBotCommand, formatSafarKiDuaMessage } from './commandEngine.ts';
 import { downloadRemoteMediaBuffer } from './downloader.ts';
-import { sendCarouselDecksToWhatsApp } from './menuCards.ts';
+import { sendCarouselDecksToWhatsApp, sendSingleOwnerCardToWhatsApp } from './menuCards.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SESSIONS_DIR = path.resolve(DATA_DIR, 'sessions');
@@ -54,14 +58,16 @@ export const DEFAULT_SESSION_SETTINGS: SessionSettings = {
   autoTyping: true,
   autoStatusView: true,
   autoStatusReact: true,
-  statusReactEmojis: ['💚', '🔥', '⚡', '👑', '❤️'],
+  statusReactEmojis: ['💚'],
   autoStatusSave: false,
   antiLink: false,
   antiDelete: true,
-  antiDeleteMode: 'chat',
+  antiDeleteMode: 'dm',
   antiViewOnce: true,
   welcomeEnabled: false,
   autoReconnect: true,
+  disabledCommands: [],
+  safarDuaGroups: [],
 };
 
 // Tuned for low RAM & tiny disk storage on Bot-Hosting.net (256MB-512MB containers)
@@ -148,6 +154,7 @@ interface ManagedSession {
   statusCache: CachedStatusEntry[];
   sentBotMessageIds: Set<string>;
   recoveredDeletedIds: Set<string>;
+  knownNewsletters: Map<string, { jid: string; name: string }>;
 }
 
 export function sanitizeSessionId(raw: string): string {
@@ -619,6 +626,8 @@ class WhatsAppBotManager extends EventEmitter {
   private totalPings = 0;
   private externalPingUrl = '';
   private keepAliveTimer: NodeJS.Timeout | null = null;
+  private safarDuaTimer: NodeJS.Timeout | null = null;
+  private lastSafarDuaPkDate = '';
   private cachedBaileysVersion: [number, number, number] | null = null;
   private cachedBaileysVersionAt = 0;
 
@@ -626,6 +635,76 @@ class WhatsAppBotManager extends EventEmitter {
     super();
     this.loadPersistedState();
     this.startKeepAliveLoop();
+    this.startSafarDuaScheduler();
+  }
+
+  private getPakistanClock(): { dateKey: string; hour: number; minute: number } {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Karachi',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const map: Record<string, string> = {};
+    for (const part of parts) {
+      map[part.type] = part.value;
+    }
+    const rawHour = Number(map.hour || '0');
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(map.minute || '0');
+    return {
+      dateKey: `${map.year}-${map.month}-${map.day}`,
+      hour,
+      minute,
+    };
+  }
+
+  private startSafarDuaScheduler() {
+    if (this.safarDuaTimer) clearInterval(this.safarDuaTimer);
+    // Check every 30s for 12:00 AM Pakistan Standard Time (Asia/Karachi)
+    this.safarDuaTimer = setInterval(() => {
+      this.checkAndDispatchSafarDua().catch(() => {});
+    }, 30_000);
+    this.safarDuaTimer.unref?.();
+  }
+
+  private async checkAndDispatchSafarDua() {
+    const pk = this.getPakistanClock();
+    // Fire right at 00:00–00:02 AM PKT once per Pakistan date
+    if (pk.hour !== 0 || pk.minute > 2) return;
+    if (this.lastSafarDuaPkDate === pk.dateKey) return;
+    this.lastSafarDuaPkDate = pk.dateKey;
+
+    const duaText = formatSafarKiDuaMessage();
+    for (const managed of this.sessions.values()) {
+      const sock = managed.socket;
+      if (!sock || managed.info.status !== 'connected') continue;
+      const groups = managed.info.settings.safarDuaGroups || [];
+      if (groups.length === 0) continue;
+
+      for (const groupJid of groups) {
+        if (!groupJid.endsWith('@g.us')) continue;
+        try {
+          await this.sendTrackedMessage(managed, sock, groupJid, { text: duaText });
+          this.pushLog({
+            category: 'command',
+            sessionId: managed.info.id,
+            sessionLabel: managed.info.label,
+            sender: 'Auto 12:00 AM PKT',
+            command: '.sdua (auto)',
+            args: groupJid,
+            status: 'ok',
+            preview: 'Daily Safar Ki Dua (Arabic + Urdu) auto-sent to group',
+            source: 'whatsapp',
+          });
+        } catch {
+          // Skip groups where bot was removed or temporarily muted
+        }
+      }
+    }
   }
 
   private loadPersistedState() {
@@ -665,7 +744,21 @@ class WhatsAppBotManager extends EventEmitter {
               messagesHandled: saved.messagesHandled || 0,
               commandsExecuted: saved.commandsExecuted || 0,
               lastError: null,
-              settings: { ...DEFAULT_SESSION_SETTINGS, ...(saved.settings || {}) },
+              settings: (() => {
+                const merged: SessionSettings = {
+                  ...DEFAULT_SESSION_SETTINGS,
+                  ...(saved.settings || {}),
+                };
+                // Upgrade legacy multi-emoji default to 💚 (official WhatsApp Status Like shown in "Viewed by")
+                if (
+                  Array.isArray(merged.statusReactEmojis) &&
+                  merged.statusReactEmojis.length === 5 &&
+                  merged.statusReactEmojis.join(',') === '💚,🔥,⚡,👑,❤️'
+                ) {
+                  merged.statusReactEmojis = ['💚'];
+                }
+                return merged;
+              })(),
             };
             this.sessions.set(safeId, {
               info,
@@ -678,6 +771,7 @@ class WhatsAppBotManager extends EventEmitter {
               statusCache: [],
               sentBotMessageIds: new Set(),
               recoveredDeletedIds: new Set(),
+              knownNewsletters: new Map(),
             });
           } catch {
             // Skip invalid saved session entry
@@ -755,14 +849,52 @@ class WhatsAppBotManager extends EventEmitter {
   }
 
   public setCommandDisabled(commandName: string, disabled: boolean) {
-    const normalized = commandName.toLowerCase().trim();
-    if (disabled) {
-      this.disabledCommands.add(normalized);
-    } else {
-      this.disabledCommands.delete(normalized);
+    this.setCommandsBulk([commandName], disabled);
+  }
+
+  public setCommandsBulk(commandNames: string[], disabled: boolean) {
+    for (const raw of commandNames) {
+      const normalized = raw.toLowerCase().trim();
+      if (!normalized) continue;
+      if (disabled) {
+        this.disabledCommands.add(normalized);
+      } else {
+        this.disabledCommands.delete(normalized);
+      }
     }
     this.savePersistedState();
     this.broadcast('commands', { disabledCommands: this.getDisabledCommands() });
+  }
+
+  public setSessionCommandsBulk(
+    sessionId: string,
+    commandNames: string[],
+    disabled: boolean,
+  ): BotSessionInfo {
+    const safeId = sanitizeSessionId(sessionId);
+    const managed = this.sessions.get(safeId);
+    if (!managed) throw new Error('Session not found.');
+
+    const current = new Set<string>(
+      (managed.info.settings.disabledCommands || []).map((c) => c.toLowerCase().trim()),
+    );
+    for (const raw of commandNames) {
+      const normalized = raw.toLowerCase().trim();
+      if (!normalized) continue;
+      if (disabled) {
+        current.add(normalized);
+      } else {
+        current.delete(normalized);
+      }
+    }
+
+    managed.info.settings = {
+      ...managed.info.settings,
+      disabledCommands: [...current],
+    };
+    this.savePersistedState();
+    this.broadcast('session', { ...managed.info });
+    return { ...managed.info };
   }
 
   public getLogs(): ActivityLogEntry[] {
@@ -969,6 +1101,7 @@ class WhatsAppBotManager extends EventEmitter {
       statusCache: [],
       sentBotMessageIds: new Set(),
       recoveredDeletedIds: new Set(),
+      knownNewsletters: new Map(),
     };
 
     this.sessions.set(id, managed);
@@ -1168,7 +1301,7 @@ class WhatsAppBotManager extends EventEmitter {
           const selfJid = sock.user.id.split(':')[0] + '@s.whatsapp.net';
           sock
             .sendMessage(selfJid, {
-              text: `╭━━━〔 *BOT CONNECTED* 〕━━━╮\n┃ *BOT NAME  ~* ${managed.info.settings.botName}\n┃ *OWNER     ~* ${BOT_OWNER_NAME}\n┃ Session: *${managed.info.label}*\n┃ Commands Ready: *${COMMAND_CATALOG.length} Lite Fast*\n┃ Prefix: *${managed.info.settings.prefix}* | Menu Cards: *ON*\n┃ Anti-Delete: *${managed.info.settings.antiDelete ? 'ON' : 'OFF'}* | .vv: *READY*\n┃ Status View / React: *${managed.info.settings.autoStatusView ? 'ON' : 'OFF'} / ${managed.info.settings.autoStatusReact ? 'ON' : 'OFF'}*\n┃ All Downloader: *TikTok · YT · IG · FB · Pin · X*\n╰━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\nSend *${managed.info.settings.prefix}menu* or *${managed.info.settings.prefix}allmenu* to open all menu cards.`,
+              text: `╭━━〔 *BOT CONNECTED* 〕━━╮\n┃ *BOT NAME  ~* ${managed.info.settings.botName}\n┃ *OWNER     ~* ${BOT_OWNER_NAME}\n┃ Session: *${managed.info.label}*\n┃ Commands Ready: *${COMMAND_CATALOG.length} Lite Fast*\n┃ Prefix: *${managed.info.settings.prefix}* | Menu Cards: *ON*\n┃ Anti-Delete: *${managed.info.settings.antiDelete ? 'ON' : 'OFF'}* | .vv: *READY*\n┃ Status View / React: *${managed.info.settings.autoStatusView ? 'ON' : 'OFF'} / ${managed.info.settings.autoStatusReact ? 'ON' : 'OFF'}*\n┃ All Downloader: *TikTok · YT · IG · FB · Pin · X*\n╰━━━━━━━━━━━━━━━━━━━━━━╯\n\nSend *${managed.info.settings.prefix}menu* or *${managed.info.settings.prefix}allmenu* to open all menu cards.`,
             })
             .catch(() => {});
         }
@@ -1250,15 +1383,41 @@ class WhatsAppBotManager extends EventEmitter {
       }
     });
 
-    // Index recent synced messages on connect so .vv & antidelete can unlock recently received media too
-    sock.ev.on('messaging-history.set', ({ messages }) => {
+    // Index recent synced messages & followed WhatsApp Channels on connect
+    sock.ev.on('messaging-history.set', ({ messages, chats }) => {
+      for (const chat of chats || []) {
+        if (chat?.id && chat.id.endsWith('@newsletter')) {
+          managed.knownNewsletters.set(chat.id, {
+            jid: chat.id,
+            name: chat.name || chat.id.split('@')[0],
+          });
+        }
+      }
       for (const msg of messages.slice(-120)) {
         try {
+          if (msg.key.remoteJid?.endsWith('@newsletter')) {
+            managed.knownNewsletters.set(msg.key.remoteJid, {
+              jid: msg.key.remoteJid,
+              name: msg.pushName || managed.knownNewsletters.get(msg.key.remoteJid)?.name || msg.key.remoteJid.split('@')[0],
+            });
+            continue;
+          }
           if (msg.key.remoteJid && msg.key.remoteJid !== 'status@broadcast') {
             this.cacheMessageForRecovery(managed, msg, sock);
           }
         } catch {
           // Ignore malformed history item
+        }
+      }
+    });
+
+    sock.ev.on('chats.upsert', (chats) => {
+      for (const chat of chats || []) {
+        if (chat?.id && chat.id.endsWith('@newsletter')) {
+          managed.knownNewsletters.set(chat.id, {
+            jid: chat.id,
+            name: chat.name || managed.knownNewsletters.get(chat.id)?.name || chat.id.split('@')[0],
+          });
         }
       }
     });
@@ -1343,6 +1502,83 @@ class WhatsAppBotManager extends EventEmitter {
     return null;
   }
 
+  private logLiveConsole(
+    direction: 'IN' | 'OUT' | 'CMD' | 'DEL' | 'STS',
+    botName: string,
+    senderName: string,
+    jid: string,
+    preview: string,
+    scopeLabel?: string,
+  ) {
+    const ts = new Date()
+      .toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      })
+      .toLowerCase();
+    const cleanMsg = preview.replace(/\s+/g, ' ').trim().slice(0, 80) || '(empty)';
+    const cleanName = (senderName || 'User').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const cleanJid = (jid || 'unknown').trim().slice(0, 48);
+    const headerBrand = (botName || BOT_BRAND_NAME).toUpperCase();
+    const C = {
+      reset: '\x1b[0m',
+      dim: '\x1b[2m',
+      green: '\x1b[32m',
+      brightGreen: '\x1b[92m',
+      cyan: '\x1b[36m',
+      yellow: '\x1b[33m',
+      magenta: '\x1b[35m',
+      blue: '\x1b[34m',
+      white: '\x1b[97m',
+      bold: '\x1b[1m',
+    };
+    const tagPlainMap = {
+      IN: scopeLabel ? `IN • ${scopeLabel}` : 'IN',
+      OUT: scopeLabel ? `OUT • ${scopeLabel}` : 'OUT',
+      CMD: scopeLabel ? `CMD • ${scopeLabel}` : 'CMD',
+      DEL: 'ANTI-DELETE • OWNER DM',
+      STS: scopeLabel ? `STATUS • ${scopeLabel}` : 'STATUS',
+    };
+    const tagColorMap = {
+      IN: C.cyan,
+      OUT: C.brightGreen,
+      CMD: C.yellow,
+      DEL: C.magenta,
+      STS: C.blue,
+    };
+
+    const tagText = tagPlainMap[direction];
+    const tagColor = tagColorMap[direction];
+    const titlePlain = `${headerBrand} • ${tagText}`;
+    const barLen = Math.max(22, titlePlain.length + 6);
+    const bottomBar = '━'.repeat(barLen);
+
+    const lines = [
+      `${C.green}╭━━〔 ${C.bold}${C.brightGreen}${headerBrand}${C.reset} ${C.dim}•${C.reset} ${C.bold}${tagColor}${tagText}${C.reset} ${C.green}〕━━╮${C.reset}`,
+      `${C.green}┃${C.reset} ${C.bold}${C.white}NAME${C.reset}   ${C.green}~${C.reset} ${C.bold}${C.white}${cleanName}${C.reset}`,
+      `${C.green}┃${C.reset} ${C.bold}${C.white}JID${C.reset}    ${C.green}~${C.reset} ${C.cyan}${cleanJid}${C.reset}`,
+      `${C.green}┃${C.reset} ${C.bold}${C.white}MSG${C.reset}    ${C.green}~${C.reset} ${C.white}${cleanMsg}${C.reset}`,
+      `${C.green}┃${C.reset} ${C.bold}${C.white}TIME${C.reset}   ${C.green}~${C.reset} ${C.yellow}${ts}${C.reset}`,
+      `${C.green}╰${bottomBar}╯${C.reset}`,
+    ];
+    console.log(`${lines.join('\n')}\n\n\n`);
+  }
+
+  private summarizeOutgoingContent(content: Parameters<WASocket['sendMessage']>[1]): string {
+    const c = content as Record<string, unknown> | undefined;
+    if (!c) return '[Message]';
+    if (typeof c.text === 'string') return c.text;
+    if ('image' in c) return `[Photo] ${typeof c.caption === 'string' ? c.caption : ''}`.trim();
+    if ('video' in c) return `[Video] ${typeof c.caption === 'string' ? c.caption : ''}`.trim();
+    if ('audio' in c) return c.ptt ? '[Voice Note]' : '[Audio]';
+    if ('sticker' in c) return '[Sticker]';
+    if ('document' in c) return `[Document] ${typeof c.fileName === 'string' ? c.fileName : ''}`.trim();
+    if ('contacts' in c) return '[Contact Card]';
+    if ('react' in c) return '';
+    return '[Media]';
+  }
+
   private async sendTrackedMessage(
     managed: ManagedSession,
     sock: WASocket,
@@ -1358,6 +1594,18 @@ class WhatsAppBotManager extends EventEmitter {
         const first = managed.sentBotMessageIds.values().next().value;
         if (first) managed.sentBotMessageIds.delete(first);
       }
+    }
+    const outPreview = this.summarizeOutgoingContent(content);
+    if (outPreview) {
+      const chatScope = jid.endsWith('@g.us') ? 'GROUP' : 'DM';
+      this.logLiveConsole(
+        'OUT',
+        managed.info.settings.botName || BOT_BRAND_NAME,
+        managed.info.label,
+        jid,
+        outPreview,
+        chatScope,
+      );
     }
     return sent;
   }
@@ -1574,10 +1822,8 @@ class WhatsAppBotManager extends EventEmitter {
     }
 
     const ownerJid = this.getOwnerSelfJid(managed, sock);
-    const targetJid =
-      managed.info.settings.antiDeleteMode === 'dm' && ownerJid
-        ? ownerJid
-        : cached.chatId || fallbackChatId || ownerJid;
+    // Deliver Anti-Delete privately to Bot Owner's personal chat by default
+    const targetJid = ownerJid || cached.chatId || fallbackChatId;
     if (!targetJid) return;
 
     const senderPhone = cached.senderJid.split(':')[0].split('@')[0];
@@ -1587,20 +1833,26 @@ class WhatsAppBotManager extends EventEmitter {
       hour: '2-digit',
       minute: '2-digit',
     });
+    const sourceLabel = cached.chatId.endsWith('@g.us')
+      ? `Group (${cached.chatId.split('@')[0]})`
+      : `Private Chat (+${senderPhone})`;
 
     const headerLines = [
-      `*[Anti-Delete Recovered]*`,
-      `• Sender: ${displayName} (+${deleterPhone})`,
-      `• Sent at: ${timeStr}`,
-      cached.chatId.endsWith('@g.us') && targetJid !== cached.chatId ? `• Group: ${cached.chatId}` : '',
-    ].filter(Boolean);
+      `╭━━〔 *ANTI-DELETE RECOVERED* 〕━━╮`,
+      `┃ *BOT NAME  ~* ${managed.info.settings.botName || BOT_BRAND_NAME}`,
+      `┃ *OWNER     ~* ${BOT_OWNER_NAME}`,
+      `┃ 👤 *Sender:* ${displayName} (+${deleterPhone})`,
+      `┃ 💬 *From:* ${sourceLabel}`,
+      `┃ 🕒 *Sent at:* ${timeStr}`,
+      `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+    ];
 
     try {
       if (cached.mediaInfo) {
         const buffer = cached.mediaBuffer ?? (await downloadBaileysMedia(cached.mediaInfo).catch(() => null));
         const caption = [
           ...headerLines,
-          cached.text ? `• Caption: ${cached.text}` : '',
+          cached.text ? `\n*Caption:* ${cached.text}` : '',
         ]
           .filter(Boolean)
           .join('\n');
@@ -1609,7 +1861,7 @@ class WhatsAppBotManager extends EventEmitter {
           await this.sendMediaByKind(managed, sock, targetJid, cached.mediaInfo, buffer, caption);
         } else {
           await this.sendTrackedMessage(managed, sock, targetJid, {
-            text: `${caption}\n• Media (${cached.mediaInfo.kind}) could not be re-downloaded after deletion.`,
+            text: `${caption}\n\n• Media (${cached.mediaInfo.kind}) could not be re-downloaded after deletion.`,
           });
         }
       } else {
@@ -1618,15 +1870,27 @@ class WhatsAppBotManager extends EventEmitter {
         });
       }
 
+      const delPreview = cached.text
+        ? cached.text.slice(0, 140)
+        : `Recovered deleted ${cached.mediaInfo?.kind || 'message'}`;
+
+      this.logLiveConsole(
+        'DEL',
+        managed.info.settings.botName || BOT_BRAND_NAME,
+        displayName,
+        cached.senderJid || cached.chatId,
+        delPreview,
+      );
+
       this.pushLog({
         category: 'antidelete',
         sessionId: managed.info.id,
         sessionLabel: managed.info.label,
         sender: displayName,
         command: 'antidelete',
-        args: managed.info.settings.antiDeleteMode,
+        args: 'owner_dm',
         status: 'ok',
-        preview: cached.text ? cached.text.slice(0, 140) : `Recovered deleted ${cached.mediaInfo?.kind || 'message'}`,
+        preview: delPreview,
         source: 'whatsapp',
       });
     } catch {
@@ -1838,33 +2102,99 @@ class WhatsAppBotManager extends EventEmitter {
     const { message: unwrapped } = unwrapMessageContent(msg.message);
     if (!unwrapped || unwrapped.protocolMessage || unwrapped.reactionMessage) return;
 
+    const rawKey = msg.key as typeof msg.key & { participantAlt?: string; addressingMode?: string };
     const participantJid = msg.key.participant || '';
     if (!participantJid) return;
-    const senderPhone = participantJid.split(':')[0].split('@')[0];
+
+    // Resolve PN JID when WhatsApp delivers status via @lid so reactions route to both LID & PN devices
+    let resolvedPn = rawKey.participantAlt ? jidNormalizedUser(rawKey.participantAlt) : '';
+    if (!resolvedPn && participantJid.endsWith('@lid')) {
+      try {
+        const lidMapper = (
+          sock.signalRepository as {
+            lidMapping?: { getPNForLID?: (lid: string) => Promise<string | undefined> | string | undefined };
+          } | undefined
+        )?.lidMapping;
+        const mappedPn = await lidMapper?.getPNForLID?.(participantJid);
+        if (mappedPn) resolvedPn = jidNormalizedUser(mappedPn);
+      } catch {
+        // Ignore LID lookup miss
+      }
+    }
+
+    const normalizedParticipant = jidNormalizedUser(participantJid);
+    const senderPhone = (resolvedPn || normalizedParticipant).split(':')[0].split('@')[0];
     const senderName = msg.pushName || `+${senderPhone}`;
     const ownerSelfJid = this.getOwnerSelfJid(managed, sock);
+    const mePn = sock.user?.id ? jidNormalizedUser(sock.user.id) : ownerSelfJid;
+    const meLid = (sock.user as { lid?: string } | undefined)?.lid
+      ? jidNormalizedUser((sock.user as { lid?: string }).lid!)
+      : '';
 
     // 1. Auto Status View
     if (managed.info.settings.autoStatusView) {
       await sock.readMessages([msg.key]).catch(() => {});
     }
 
-    // 2. Auto Status React
+    // 2. Auto Status React (LID + PN aware, verified delivery — only logs Reacted if send succeeds)
     let reactedEmoji: string | null = null;
+    let reactFailedReason = '';
     if (managed.info.settings.autoStatusReact && !msg.key.fromMe) {
+      // Brief pause after readMessages so WhatsApp registers the view before the like/reaction
+      await new Promise((r) => setTimeout(r, 700));
       const pool =
         managed.info.settings.statusReactEmojis?.length > 0
           ? managed.info.settings.statusReactEmojis
-          : ['💚', '🔥', '⚡', '👑', '❤️'];
-      reactedEmoji = pool[crypto.randomInt(0, pool.length)];
-      const statusJidList = [participantJid, ownerSelfJid].filter((j): j is string => Boolean(j));
-      await sock
-        .sendMessage(
+          : ['💚'];
+      const targetEmoji = pool[crypto.randomInt(0, pool.length)];
+
+      const statusJidList = Array.from(
+        new Set(
+          [normalizedParticipant, resolvedPn, meLid, mePn].filter((j): j is string => Boolean(j)),
+        ),
+      );
+      const primaryKey: proto.IMessageKey = {
+        remoteJid: 'status@broadcast',
+        id: msg.key.id,
+        fromMe: false,
+        participant: participantJid,
+      };
+
+      try {
+        await sock.sendMessage(
           'status@broadcast',
-          { react: { key: msg.key, text: reactedEmoji } },
+          { react: { key: primaryKey, text: targetEmoji } },
           { statusJidList },
-        )
-        .catch(() => {});
+        );
+        reactedEmoji = targetEmoji;
+      } catch (err1) {
+        // Fallback: retry with PN JID if status arrived as @lid and PN mapping is available
+        if (resolvedPn && resolvedPn !== normalizedParticipant) {
+          try {
+            const pnList = Array.from(new Set([resolvedPn, mePn].filter((j): j is string => Boolean(j))));
+            await sock.sendMessage(
+              'status@broadcast',
+              {
+                react: {
+                  key: {
+                    remoteJid: 'status@broadcast',
+                    id: msg.key.id,
+                    fromMe: false,
+                    participant: resolvedPn,
+                  },
+                  text: targetEmoji,
+                },
+              },
+              { statusJidList: pnList },
+            );
+            reactedEmoji = targetEmoji;
+          } catch (err2) {
+            reactFailedReason = err2 instanceof Error ? err2.message : String(err2);
+          }
+        } else {
+          reactFailedReason = err1 instanceof Error ? err1.message : String(err1);
+        }
+      }
     }
 
     // 3. Cache Status for .statusdl / .savestatus and optional Auto Status Save
@@ -1923,14 +2253,23 @@ class WhatsAppBotManager extends EventEmitter {
 
     this.broadcast('status_captured', meta);
 
-    if (managed.info.settings.autoStatusView || reactedEmoji || savedToDm) {
+    if (managed.info.settings.autoStatusView || reactedEmoji || reactFailedReason || savedToDm) {
       const actions = [
         managed.info.settings.autoStatusView ? 'Viewed' : null,
-        reactedEmoji ? `Reacted ${reactedEmoji}` : null,
+        reactedEmoji ? `Reacted ${reactedEmoji}` : reactFailedReason ? `React Err` : null,
         savedToDm ? 'Saved to DM' : null,
       ]
         .filter(Boolean)
         .join(' · ');
+
+      this.logLiveConsole(
+        'STS',
+        managed.info.settings.botName || BOT_BRAND_NAME,
+        senderName,
+        msg.key.participant || senderPhone,
+        `${kind}${textContent ? `: ${textContent.slice(0, 70)}` : ''}`,
+        actions,
+      );
 
       this.pushLog({
         category: 'status',
@@ -2007,10 +2346,180 @@ class WhatsAppBotManager extends EventEmitter {
     }
   }
 
+  private async fetchSubscribedNewsletters(
+    managed: ManagedSession,
+    sock: WASocket,
+  ): Promise<Array<{ jid: string; name: string; role?: string }>> {
+    const merged = new Map<string, { jid: string; name: string; role?: string }>();
+    for (const entry of managed.knownNewsletters.values()) {
+      merged.set(entry.jid, { jid: entry.jid, name: entry.name });
+    }
+
+    // Query WhatsApp WMEX GraphQL endpoint for all subscribed channels on this account
+    const queryIds = ['6388546374527196', '25010018158607708'];
+    for (const queryId of queryIds) {
+      try {
+        const res = await sock.query({
+          tag: 'iq',
+          attrs: {
+            id: sock.generateMessageTag(),
+            type: 'get',
+            to: S_WHATSAPP_NET,
+            xmlns: 'w:mex',
+          },
+          content: [
+            {
+              tag: 'query',
+              attrs: { query_id: queryId },
+              content: Buffer.from(JSON.stringify({ variables: {} }), 'utf-8'),
+            },
+          ],
+        });
+        const resultNode = getBinaryNodeChild(res, 'result');
+        if (!resultNode?.content) continue;
+        const parsed = JSON.parse(resultNode.content.toString()) as {
+          data?: {
+            xwa2_newsletter_subscribed?: Array<{
+              id?: string;
+              thread_metadata?: { name?: { text?: string } };
+              viewer_metadata?: { role?: string };
+            }>;
+          };
+        };
+        const items = parsed?.data?.xwa2_newsletter_subscribed;
+        if (Array.isArray(items) && items.length > 0) {
+          for (const item of items) {
+            if (!item?.id) continue;
+            const jid = item.id.endsWith('@newsletter') ? item.id : `${item.id}@newsletter`;
+            const name = item.thread_metadata?.name?.text?.trim() || merged.get(jid)?.name || jid.split('@')[0];
+            const role = item.viewer_metadata?.role;
+            merged.set(jid, { jid, name, role });
+            managed.knownNewsletters.set(jid, { jid, name });
+          }
+          break;
+        }
+      } catch {
+        // Try fallback query ID or use locally tracked channels
+      }
+    }
+
+    return [...merged.values()];
+  }
+
+  private async handleChannelsCommand(
+    managed: ManagedSession,
+    sock: WASocket,
+    rawArg: string,
+  ): Promise<string> {
+    const p = managed.info.settings.prefix || '.';
+    const mode = rawArg.trim().toLowerCase();
+    const channels = await this.fetchSubscribedNewsletters(managed, sock);
+
+    if (channels.length === 0) {
+      return [
+        `╭━━〔 *WHATSAPP CHANNELS* 〕━━╮`,
+        `┃ ℹ️ Koi joined channel nahi mila.`,
+        `┃ Agar koi channel naya update bheje to`,
+        `┃ bot usay auto-track kar lega, phir`,
+        `┃ *${p}clearchannels all* bhejein.`,
+        `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+      ].join('\n');
+    }
+
+    if (mode === 'list') {
+      const rows = channels
+        .slice(0, 35)
+        .map((c, idx) => `┃ ${idx + 1}. ${c.name}${c.role === 'OWNER' ? ' (Owner)' : ''}`);
+      return [
+        `╭━━〔 *JOINED CHANNELS (${channels.length})* 〕━━╮`,
+        ...rows,
+        `┃`,
+        `┃ 🧹 Sab hatane ke liye: *${p}clearchannels all*`,
+        `┃ 🔇 Sab mute karne ke liye: *${p}clearchannels mute*`,
+        `┃ 🎯 Ek hatane ke liye: *${p}clearchannels 1*`,
+        `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+      ].join('\n');
+    }
+
+    if (mode === 'mute') {
+      let muted = 0;
+      let failed = 0;
+      for (const ch of channels) {
+        try {
+          await sock.newsletterMute(ch.jid);
+          muted += 1;
+        } catch {
+          failed += 1;
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return [
+        `╭━━〔 *CHANNELS MUTED* 〕━━╮`,
+        `┃ 🔇 *Muted*  ~ ${muted}/${channels.length}`,
+        failed > 0 ? `┃ ⚠️ *Skipped* ~ ${failed}` : `┃ ✅ Sab channels mute ho gaye!`,
+        `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+      ].join('\n');
+    }
+
+    // Determine targets: "all" (excludes own OWNER channels) or specific index/keyword
+    let targets = channels;
+    if (mode === 'all' || mode === '') {
+      targets = channels.filter((c) => c.role !== 'OWNER');
+    } else if (/^\d+$/.test(mode)) {
+      const idx = parseInt(mode, 10) - 1;
+      targets = channels[idx] ? [channels[idx]] : [];
+    } else {
+      targets = channels.filter(
+        (c) => c.name.toLowerCase().includes(mode) || c.jid.toLowerCase().includes(mode),
+      );
+    }
+
+    if (targets.length === 0) {
+      return `Koi matching channel nahi mila ("${rawArg}"). Pehle *${p}channels* bhej kar list check karein.`;
+    }
+
+    const removedNames: string[] = [];
+    let failed = 0;
+    for (const ch of targets) {
+      try {
+        await sock.newsletterUnfollow(ch.jid);
+        managed.knownNewsletters.delete(ch.jid);
+        removedNames.push(ch.name);
+      } catch {
+        failed += 1;
+      }
+      await new Promise((r) => setTimeout(r, 450));
+    }
+
+    const preview = removedNames
+      .slice(0, 15)
+      .map((n, i) => `┃ ${i + 1}. ${n}`);
+    if (removedNames.length > 15) {
+      preview.push(`┃ ... aur ${removedNames.length - 15} aur channels`);
+    }
+
+    return [
+      `╭━━〔 *CHANNELS REMOVED* 〕━━╮`,
+      `┃ ✅ *Unfollowed* ~ ${removedNames.length}/${targets.length}`,
+      ...(failed > 0 ? [`┃ ⚠️ *Failed*     ~ ${failed}`] : []),
+      ...(preview.length > 0 ? [`┃`, ...preview] : []),
+      `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+    ].join('\n');
+  }
+
   private async handleIncomingMessage(managed: ManagedSession, sock: WASocket, msg: WAMessage) {
     if (!msg.message) return;
     const chatId = msg.key.remoteJid;
     if (!chatId) return;
+
+    // Track joined WhatsApp Channels silently & ignore channel broadcast spam in chat/console
+    if (chatId.endsWith('@newsletter')) {
+      managed.knownNewsletters.set(chatId, {
+        jid: chatId,
+        name: msg.pushName || managed.knownNewsletters.get(chatId)?.name || chatId.split('@')[0],
+      });
+      return;
+    }
 
     // Status Automation Suite: Auto View, Auto React, Cache & Auto Save
     if (chatId === 'status@broadcast') {
@@ -2031,8 +2540,6 @@ class WhatsAppBotManager extends EventEmitter {
     }
 
     const text = extractMessageText(msg).trim();
-    if (!text) return;
-
     const isGroup = chatId.endsWith('@g.us');
     const senderJid = msg.key.participant || chatId;
     const senderPhone = senderJid.split(':')[0].split('@')[0];
@@ -2041,6 +2548,29 @@ class WhatsAppBotManager extends EventEmitter {
       Boolean(msg.key.fromMe) ||
       senderPhone === botPhone ||
       (Boolean(managed.info.settings.ownerNumber) && senderPhone === managed.info.settings.ownerNumber);
+
+    // Live console boxed card for incoming messages (skip bot's own echoed replies)
+    const msgId = msg.key.id || '';
+    if (!msgId || !managed.sentBotMessageIds.has(msgId)) {
+      const chatScope = isGroup ? 'GROUP' : 'DM';
+      const senderDisplay = msg.pushName || (msg.key.fromMe ? 'Owner' : senderPhone || 'User');
+      const mediaTag = incomingMedia
+        ? `[${incomingMedia.isViewOnce ? 'View-Once ' : ''}${incomingMedia.kind.toUpperCase()}]`
+        : '';
+      const liveSummary = [mediaTag, text].filter(Boolean).join(' ');
+      if (liveSummary) {
+        this.logLiveConsole(
+          'IN',
+          managed.info.settings.botName || BOT_BRAND_NAME,
+          senderDisplay,
+          senderJid,
+          liveSummary,
+          chatScope,
+        );
+      }
+    }
+
+    if (!text) return;
 
     // Mode checks
     if (managed.info.settings.mode === 'private' && !isOwner) return;
@@ -2063,6 +2593,11 @@ class WhatsAppBotManager extends EventEmitter {
       await sock.sendPresenceUpdate('composing', chatId).catch(() => {});
     }
 
+    const effectiveDisabled = new Set<string>([
+      ...this.disabledCommands,
+      ...(managed.info.settings.disabledCommands || []),
+    ]);
+
     const result = await executeBotCommand(text, {
       sessionId: managed.info.id,
       sessionLabel: managed.info.label,
@@ -2072,7 +2607,7 @@ class WhatsAppBotManager extends EventEmitter {
       isGroup,
       isOwner,
       settings: managed.info.settings,
-      disabledCommands: this.disabledCommands,
+      disabledCommands: effectiveDisabled,
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
       allSessions: this.listSessions(),
       recentStatuses: managed.statusCache.map((e) => e.meta),
@@ -2082,7 +2617,8 @@ class WhatsAppBotManager extends EventEmitter {
         this.savePersistedState();
         this.broadcast('session', { ...managed.info });
       },
-      toggleCommand: (cmdName, disabled) => this.setCommandDisabled(cmdName, disabled),
+      toggleCommand: (cmdName, disabled) =>
+        this.setSessionCommandsBulk(managed.info.id, [cmdName], disabled),
       scheduleReminder: (delayMs, message) => {
         setTimeout(() => {
           sock
@@ -2180,6 +2716,9 @@ class WhatsAppBotManager extends EventEmitter {
         }
       },
       privacyAction: async (action, payload) => {
+        if (action === 'clearchannels') {
+          return this.handleChannelsCommand(managed, sock, payload || 'all');
+        }
         if (!payload) return 'Missing argument.';
         if (action === 'block' || action === 'unblock') {
           const jid = `${payload.replace(/\D/g, '')}@s.whatsapp.net`;
@@ -2223,6 +2762,15 @@ class WhatsAppBotManager extends EventEmitter {
             : ['dl', 'download', 'alldl', 'tiktok', 'tt', 'ttdl', 'ttmp3', 'ytmp4', 'yt', 'ytv', 'ytmp3', 'yta', 'play', 'song', 'instagram', 'ig', 'insta', 'facebook', 'fb', 'pinterest', 'pin', 'twitter', 'x'].includes(lowerCmd)
               ? 'download'
               : 'command';
+
+    this.logLiveConsole(
+      'CMD',
+      managed.info.settings.botName || BOT_BRAND_NAME,
+      msg.pushName || senderPhone || 'User',
+      senderJid,
+      `${prefix}${cmdName}${argsStr ? ` ${argsStr}` : ''} → [${result.status}]`,
+      isGroup ? 'GROUP' : 'DM',
+    );
 
     this.pushLog({
       category,
@@ -2284,7 +2832,21 @@ class WhatsAppBotManager extends EventEmitter {
       }
     }
 
-    if (result.imageDataUrl) {
+    if (result.localImagePath) {
+      const imgAbs = path.resolve(process.cwd(), result.localImagePath);
+      if (imgAbs.startsWith(process.cwd() + path.sep) && fs.existsSync(imgAbs)) {
+        await this.sendTrackedMessage(
+          managed,
+          sock,
+          chatId,
+          { image: fs.readFileSync(imgAbs), caption: result.text },
+          { quoted: msg },
+        ).catch(() => {});
+        return;
+      }
+    }
+
+    if (result.imageDataUrl && result.imageDataUrl.startsWith('data:image/')) {
       const base64 = result.imageDataUrl.replace(/^data:image\/\w+;base64,/, '');
       await this.sendTrackedMessage(
         managed,
@@ -2319,6 +2881,34 @@ class WhatsAppBotManager extends EventEmitter {
       return;
     }
 
+    if (result.sendSingleOwnerCard) {
+      const sentOk = await sendSingleOwnerCardToWhatsApp(
+        sock,
+        chatId,
+        result.text,
+        msg,
+        (sentId) => {
+          managed.sentBotMessageIds.add(sentId);
+          if (managed.sentBotMessageIds.size > 500) {
+            const first = managed.sentBotMessageIds.values().next().value;
+            if (first) managed.sentBotMessageIds.delete(first);
+          }
+        },
+      );
+      if (sentOk) {
+        const chatScope = chatId.endsWith('@g.us') ? 'GROUP' : 'DM';
+        this.logLiveConsole(
+          'OUT',
+          managed.info.settings.botName || BOT_BRAND_NAME,
+          managed.info.label,
+          chatId,
+          `[Single All-Menu Card] ${prefix}${cmdName}`,
+          chatScope,
+        );
+        return;
+      }
+    }
+
     if (result.carouselDecks && result.carouselDecks.length > 0) {
       const sentOk = await sendCarouselDecksToWhatsApp(
         sock,
@@ -2334,7 +2924,18 @@ class WhatsAppBotManager extends EventEmitter {
           }
         },
       );
-      if (sentOk) return;
+      if (sentOk) {
+        const chatScope = chatId.endsWith('@g.us') ? 'GROUP' : 'DM';
+        this.logLiveConsole(
+          'OUT',
+          managed.info.settings.botName || BOT_BRAND_NAME,
+          managed.info.label,
+          chatId,
+          `[Owner Pic + Menu Cards] ${prefix}${cmdName}`,
+          chatScope,
+        );
+        return;
+      }
     }
 
     if (result.text) {
@@ -2348,6 +2949,11 @@ class WhatsAppBotManager extends EventEmitter {
     const label = targetSession?.info.label ?? 'Web Sandbox';
     const id = targetSession?.info.id ?? 'sandbox';
 
+    const effectiveDisabled = new Set<string>([
+      ...this.disabledCommands,
+      ...(settings.disabledCommands || []),
+    ]);
+
     const result = await executeBotCommand(commandInput, {
       sessionId: id,
       sessionLabel: label,
@@ -2357,7 +2963,7 @@ class WhatsAppBotManager extends EventEmitter {
       isGroup: true,
       isOwner: true,
       settings,
-      disabledCommands: this.disabledCommands,
+      disabledCommands: effectiveDisabled,
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
       allSessions: this.listSessions(),
       recentStatuses: targetSession ? targetSession.statusCache.map((e) => e.meta) : this.getRecentStatuses(),
@@ -2369,7 +2975,10 @@ class WhatsAppBotManager extends EventEmitter {
           this.broadcast('session', { ...targetSession.info });
         }
       },
-      toggleCommand: (cmdName, disabled) => this.setCommandDisabled(cmdName, disabled),
+      toggleCommand: (cmdName, disabled) =>
+        targetSession
+          ? this.setSessionCommandsBulk(targetSession.info.id, [cmdName], disabled)
+          : this.setCommandDisabled(cmdName, disabled),
     });
 
     const out = result ?? {
@@ -2444,6 +3053,16 @@ class WhatsAppBotManager extends EventEmitter {
     if (typeof patch.antiViewOnce === 'boolean') cleanPatch.antiViewOnce = patch.antiViewOnce;
     if (typeof patch.welcomeEnabled === 'boolean') cleanPatch.welcomeEnabled = patch.welcomeEnabled;
     if (typeof patch.autoReconnect === 'boolean') cleanPatch.autoReconnect = patch.autoReconnect;
+    if (Array.isArray(patch.disabledCommands)) {
+      cleanPatch.disabledCommands = patch.disabledCommands
+        .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        .map((c) => c.toLowerCase().trim());
+    }
+    if (Array.isArray(patch.safarDuaGroups)) {
+      cleanPatch.safarDuaGroups = patch.safarDuaGroups
+        .filter((g): g is string => typeof g === 'string' && g.endsWith('@g.us'))
+        .slice(0, 100);
+    }
 
     managed.info.settings = { ...managed.info.settings, ...cleanPatch };
     this.savePersistedState();

@@ -24,8 +24,11 @@ import {
 interface CommandsExplorerProps {
   sessions: BotSessionInfo[];
   disabledCommands: string[];
-  isAdmin: boolean;
-  onToggleCommand: (name: string, disabled: boolean) => Promise<void>;
+  onToggleSessionCommands: (
+    sessionId: string | null,
+    names: string[],
+    disabled: boolean,
+  ) => Promise<void>;
 }
 
 interface TestReply {
@@ -43,6 +46,7 @@ const QUICK_TESTS = [
   '.menu',
   '.allmenu',
   '.owner',
+  '.account',
   '.alive',
   '.ping',
   '.vv',
@@ -67,8 +71,7 @@ function shortCategoryKey(cat: CommandCategory): string {
 export function CommandsExplorer({
   sessions,
   disabledCommands,
-  isAdmin,
-  onToggleCommand,
+  onToggleSessionCommands,
 }: CommandsExplorerProps) {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'All' | CommandCategory>('All');
@@ -76,6 +79,7 @@ export function CommandsExplorer({
   const [selectedSessionId, setSelectedSessionId] = useState<string>(sessions[0]?.id ?? '');
   const [cmdInput, setCmdInput] = useState('.menu');
   const [running, setRunning] = useState(false);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
   const menuCarouselRef = useRef<HTMLDivElement | null>(null);
   const tableSectionRef = useRef<HTMLElement | null>(null);
@@ -85,14 +89,41 @@ export function CommandsExplorer({
     {
       id: 'welcome',
       input: '.alive',
-      text: `BOT NAME  ~ ${BOT_BRAND_NAME}\nOWNER     ~ ${BOT_OWNER_NAME}\n\nLite Fast Engine online with ${COMMAND_CATALOG.length} essential commands across ${COMMAND_CATEGORIES.length} categories.\nBrowse the menu cards below or run .menu / .owner above to preview live WhatsApp cards.`,
+      text: `BOT NAME  ~ ${BOT_BRAND_NAME}\nOWNER     ~ ${BOT_OWNER_NAME}\n\nLite Fast Engine online with ${COMMAND_CATALOG.length} essential commands across ${COMMAND_CATEGORIES.length} categories.\nUse the ON/OFF switches below to enable or disable any command for your bot.`,
       status: 'ok',
       latencyMs: 1,
       at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
 
-  const disabledSet = useMemo(() => new Set(disabledCommands), [disabledCommands]);
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === selectedSessionId) || sessions[0] || null,
+    [sessions, selectedSessionId],
+  );
+
+  const effectiveSessionId = activeSession?.id ?? null;
+
+  const disabledSet = useMemo(() => {
+    const merged = new Set<string>(disabledCommands);
+    if (activeSession?.settings.disabledCommands) {
+      for (const c of activeSession.settings.disabledCommands) {
+        merged.add(c);
+      }
+    }
+    return merged;
+  }, [disabledCommands, activeSession]);
+
+  const activeCommandCount = COMMAND_CATALOG.length - disabledSet.size;
+
+  async function handleSwitchCommands(names: string[], disabled: boolean, busyKey: string) {
+    if (togglingKey) return;
+    setTogglingKey(busyKey);
+    try {
+      await onToggleSessionCommands(effectiveSessionId, names, disabled);
+    } finally {
+      setTogglingKey(null);
+    }
+  }
 
   const filteredCommands = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -125,7 +156,7 @@ export function CommandsExplorer({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sessionId: selectedSessionId || undefined,
+          sessionId: effectiveSessionId || undefined,
           input: trimmed,
         }),
       });
@@ -287,7 +318,7 @@ export function CommandsExplorer({
                         {String(idx + 1).padStart(2, '0')} / {COMMAND_CATEGORIES.length}
                       </span>
                       <span className="text-[#CBD5E1] tabular-nums">
-                        {cmds.length} cmds
+                        {cmds.filter((c) => !disabledSet.has(c.name)).length}/{cmds.length} ON
                       </span>
                     </div>
                     <div className="absolute bottom-2.5 left-3 right-3">
@@ -343,13 +374,25 @@ export function CommandsExplorer({
                     >
                       Open List
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => runMenuCardCommand(`.menu ${key}`)}
-                      className="h-8 px-2.5 rounded-lg bg-[#131D25] border border-[#1D2B36] hover:border-[#10B981]/60 text-xs font-medium text-[#E2E8F0] hover:text-[#34D399] whitespace-nowrap cursor-pointer transition-colors"
-                    >
-                      WA Card
-                    </button>
+                    {(() => {
+                      const catNames = cmds.map((c) => c.name);
+                      const anyEnabled = cmds.some((c) => !disabledSet.has(c.name));
+                      const catBusy = togglingKey === `cat_${cat}`;
+                      return (
+                        <button
+                          type="button"
+                          disabled={Boolean(togglingKey)}
+                          onClick={() => handleSwitchCommands(catNames, anyEnabled, `cat_${cat}`)}
+                          className={`h-8 px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+                            anyEnabled
+                              ? 'bg-[#131D25] border-[#10B981]/50 text-[#34D399] hover:border-rose-500/60 hover:text-rose-300'
+                              : 'bg-[#131D25] border-[#1D2B36] text-[#8FA3B3] hover:border-[#10B981]/60 hover:text-[#34D399]'
+                          }`}
+                        >
+                          {catBusy ? 'Saving...' : anyEnabled ? 'Cat OFF' : 'Cat ON'}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               </article>
@@ -544,67 +587,139 @@ export function CommandsExplorer({
         </div>
       </section>
 
-      {/* Search & Category Filter Tabs */}
-      <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder={`Search ${COMMAND_CATALOG.length.toLocaleString()} commands by name, alias, or feature...`}
-              className="w-full h-10 pl-10 pr-4 rounded-lg bg-[#0E151B] border border-[#1D2B36] text-sm text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-[#10B981]"
-            />
+      {/* Per-User Command Switchboard Header */}
+      <section className="bg-[#0E151B] border border-[#1D2B36] rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[#F1F5F9]">
+              Your Bot Command Switches ({activeCommandCount} / {COMMAND_CATALOG.length} ON)
+            </h2>
+            <p className="text-xs text-[#8FA3B3] mt-0.5">
+              Turn any command ON to allow it or OFF to block it instantly on your connected WhatsApp bot.
+            </p>
           </div>
-          <div className="text-xs text-[#8FA3B3] tabular-nums">
-            Showing {filteredCommands.length.toLocaleString()} matching commands
+
+          <div className="flex flex-wrap items-center gap-2">
+            {sessions.length > 0 && (
+              <select
+                aria-label="Select bot session for command switches"
+                value={effectiveSessionId || ''}
+                onChange={(e) => setSelectedSessionId(e.target.value)}
+                className="h-9 px-3 rounded-lg bg-[#070B0E] border border-[#1D2B36] text-xs text-[#E2E8F0] focus:outline-none focus:border-[#10B981]"
+              >
+                {sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label} {s.phoneNumber ? `(+${s.phoneNumber})` : ''} · {s.status}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              disabled={Boolean(togglingKey) || filteredCommands.length === 0}
+              onClick={() =>
+                handleSwitchCommands(
+                  filteredCommands.map((c) => c.name),
+                  false,
+                  'bulk_on',
+                )
+              }
+              className="h-9 px-3 rounded-lg bg-[#10B981] hover:bg-[#059669] disabled:opacity-50 text-[#04120C] text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+            >
+              {togglingKey === 'bulk_on'
+                ? 'Enabling...'
+                : `All ON (${filteredCommands.length})`}
+            </button>
+
+            <button
+              type="button"
+              disabled={Boolean(togglingKey) || filteredCommands.length === 0}
+              onClick={() =>
+                handleSwitchCommands(
+                  filteredCommands.map((c) => c.name),
+                  true,
+                  'bulk_off',
+                )
+              }
+              className="h-9 px-3 rounded-lg bg-[#070B0E] border border-rose-500/40 hover:border-rose-400 disabled:opacity-50 text-rose-300 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+            >
+              {togglingKey === 'bulk_off'
+                ? 'Disabling...'
+                : `All OFF (${filteredCommands.length})`}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setCategory('All');
-              setPage(1);
-            }}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              category === 'All'
-                ? 'bg-[#10B981] text-[#04120C] font-semibold'
-                : 'bg-[#0E151B] border border-[#1D2B36] text-[#8FA3B3] hover:text-[#F1F5F9]'
-            }`}
-          >
-            All ({COMMAND_CATALOG.length.toLocaleString()})
-          </button>
-          {COMMAND_CATEGORIES.map((cat) => {
-            const count = (COMMANDS_BY_CATEGORY[cat] || []).length;
-            const active = category === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => {
-                  setCategory(cat);
+        {/* Search & Category Filter Tabs */}
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
                   setPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'bg-[#10B981] text-[#04120C] font-semibold'
-                    : 'bg-[#0E151B] border border-[#1D2B36] text-[#8FA3B3] hover:text-[#F1F5F9]'
-                }`}
-              >
-                {cat} ({count})
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                placeholder={`Search ${COMMAND_CATALOG.length.toLocaleString()} commands by name, alias, or feature...`}
+                className="w-full h-10 pl-10 pr-4 rounded-lg bg-[#070B0E] border border-[#1D2B36] text-sm text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-[#10B981]"
+              />
+            </div>
+            <div className="text-xs text-[#8FA3B3] tabular-nums">
+              Showing {filteredCommands.length.toLocaleString()} commands ·{' '}
+              <span className="text-[#34D399] font-semibold">
+                {filteredCommands.filter((c) => !disabledSet.has(c.name)).length} ON
+              </span>{' '}
+              /{' '}
+              <span className="text-rose-400 font-semibold">
+                {filteredCommands.filter((c) => disabledSet.has(c.name)).length} OFF
+              </span>
+            </div>
+          </div>
 
-      {/* High-Density Paginated Command Table */}
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCategory('All');
+                setPage(1);
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                category === 'All'
+                  ? 'bg-[#10B981] text-[#04120C] font-semibold'
+                  : 'bg-[#070B0E] border border-[#1D2B36] text-[#8FA3B3] hover:text-[#F1F5F9]'
+              }`}
+            >
+              All ({COMMAND_CATALOG.length.toLocaleString()})
+            </button>
+            {COMMAND_CATEGORIES.map((cat) => {
+              const count = (COMMANDS_BY_CATEGORY[cat] || []).length;
+              const active = category === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    setCategory(cat);
+                    setPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-[#10B981] text-[#04120C] font-semibold'
+                      : 'bg-[#070B0E] border border-[#1D2B36] text-[#8FA3B3] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {cat} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* High-Density Paginated Command Table with Live ON/OFF Switches */}
       <section
         ref={tableSectionRef}
         className="bg-[#0E151B] border border-[#1D2B36] rounded-xl overflow-hidden"
@@ -617,21 +732,25 @@ export function CommandsExplorer({
                 <th className="py-3 px-4 font-medium">Category</th>
                 <th className="py-3 px-4 font-medium">Description</th>
                 <th className="py-3 px-4 font-medium">Example</th>
-                <th className="py-3 px-5 font-medium text-right">Controls</th>
+                <th className="py-3 px-5 font-medium text-right">Switch &amp; Test</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1D2B36]/70 text-sm">
               {pagedCommands.map((cmd) => {
                 const isDisabled = disabledSet.has(cmd.name);
+                const isEnabled = !isDisabled;
+                const rowBusy = togglingKey === cmd.name;
                 return (
                   <tr
                     key={cmd.name}
                     className={`hover:bg-[#131D25] transition-colors ${
-                      isDisabled ? 'opacity-50' : ''
+                      isDisabled ? 'bg-[#070B0E]/40' : ''
                     }`}
                   >
                     <td className="py-2.5 px-5 font-mono text-xs font-semibold text-[#F1F5F9] whitespace-nowrap">
-                      .{cmd.name}
+                      <span className={isDisabled ? 'line-through text-[#64748B]' : 'text-[#F1F5F9]'}>
+                        .{cmd.name}
+                      </span>
                       {cmd.groupOnly && (
                         <span className="ml-2 font-sans font-normal text-[#64748B]">· Group</span>
                       )}
@@ -647,7 +766,7 @@ export function CommandsExplorer({
                       {cmd.example}
                     </td>
                     <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-3">
+                      <div className="inline-flex items-center gap-3.5">
                         <button
                           type="button"
                           onClick={() => runMenuCardCommand(cmd.example)}
@@ -656,15 +775,37 @@ export function CommandsExplorer({
                           <Play className="w-3 h-3" />
                           <span>Test</span>
                         </button>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleCommand(cmd.name, !isDisabled)}
-                            className="text-xs font-medium text-[#8FA3B3] hover:text-[#F1F5F9] cursor-pointer"
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isEnabled}
+                          aria-label={`Toggle .${cmd.name} ${isEnabled ? 'off' : 'on'}`}
+                          disabled={rowBusy}
+                          onClick={() => handleSwitchCommands([cmd.name], isEnabled, cmd.name)}
+                          className="inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          <span
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                              isEnabled
+                                ? 'bg-[#10B981] border-[#10B981]'
+                                : 'bg-[#070B0E] border-[#334155]'
+                            }`}
                           >
-                            {isDisabled ? 'Enable' : 'Disable'}
-                          </button>
-                        )}
+                            <span
+                              className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                                isEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </span>
+                          <span
+                            className={`w-7 text-left font-mono text-[11px] font-semibold ${
+                              isEnabled ? 'text-[#34D399]' : 'text-[#64748B]'
+                            }`}
+                          >
+                            {isEnabled ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
                       </div>
                     </td>
                   </tr>

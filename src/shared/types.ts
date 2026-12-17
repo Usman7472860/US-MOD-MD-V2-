@@ -44,6 +44,8 @@ export interface SessionSettings {
   antiViewOnce: boolean;
   welcomeEnabled: boolean;
   autoReconnect: boolean;
+  disabledCommands?: string[];
+  safarDuaGroups?: string[];
 }
 
 export interface BotSessionInfo {

@@ -48,11 +48,13 @@ export interface CommandExecutionContext {
 export interface CommandResult {
   text: string;
   imageDataUrl?: string;
+  localImagePath?: string;
   mediaUrl?: string;
   mediaKind?: 'video' | 'audio' | 'image';
   mediaCaption?: string;
   downloadResult?: DownloadFetchResult;
   carouselDecks?: MenuCarouselDeck[];
+  sendSingleOwnerCard?: boolean;
   vcard?: { displayName: string; phone: string };
   reactEmoji?: string;
   status: 'ok' | 'error' | 'blocked';
@@ -208,6 +210,24 @@ const HADITHS = [
   { src: 'Sahih al-Bukhari 6018', text: 'Whoever believes in Allah and the Last Day should speak good or remain silent.' },
 ];
 
+export function formatSafarKiDuaMessage(): string {
+  return [
+    `╭━━〔 *سفر کی دعا • SAFAR KI DUA* 〕━━╮`,
+    `┃ *بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ*`,
+    `┃`,
+    `┃ 📖 *عربی دعا:*`,
+    `┃ سُبْحَانَ الَّذِي سَخَّرَ لَنَا هٰذَا وَمَا كُنَّا لَهُ مُقْرِنِينَ ۝ وَإِنَّا إِلٰى رَبِّنَا لَمُنْقَلِبُونَ`,
+    `┃ اللّٰهُمَّ إِنَّا نَسْأَلُكَ فِي سَفَرِنَا هٰذَا الْبِرَّ وَالتَّقْوٰى، وَمِنَ الْعَمَلِ مَا تَرْضٰى، اللّٰهُمَّ هَوِّنْ عَلَيْنَا سَفَرَنَا هٰذَا وَاطْوِ عَنَّا بُعْدَهُ، اللّٰهُمَّ أَنْتَ الصَّاحِبُ فِي السَّفَرِ، وَالْخَلِيفَةُ فِي الْأَهْلِ`,
+    `┃`,
+    `┃ 🌙 *اردو ترجمہ:*`,
+    `┃ پاک ہے وہ ذات جس نے اس سواری کو ہمارے تابع کر دیا، حالانکہ ہم اسے قابو میں لانے کی طاقت نہیں رکھتے تھے، اور بے شک ہمیں اپنے رب کی طرف ہی لوٹ کر جانا ہے۔`,
+    `┃ اے اللہ! ہم تجھ سے اپنے اس سفر میں نیکی، تقویٰ اور ایسے عمل کا سوال کرتے ہیں جس سے تو راضی ہو۔ اے اللہ! ہمارا یہ سفر ہم پر آسان فرما دے اور اس کی دوری ہم پر لپیٹ دے۔ اے اللہ! تو ہی سفر میں ساتھی ہے اور گھر والوں کا نگہبان ہے۔`,
+    `┃`,
+    `┃ 🤲 *اللہ پاک آپ سب کا سفر آسان اور محفوظ فرمائے — آمین*`,
+    `╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
+  ].join('\n');
+}
+
 const DUAS: Record<string, { title: string; ar: string; tr: string; en: string }> = {
   morning: { title: 'Morning Protection', ar: 'أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ', tr: 'Asbahna wa asbahal-mulku lillah', en: 'We have reached the morning and all sovereignty belongs to Allah.' },
   evening: { title: 'Evening Peace', ar: 'أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ', tr: 'Amsayna wa amsal-mulku lillah', en: 'We have reached the evening and all sovereignty belongs to Allah.' },
@@ -325,15 +345,35 @@ export async function executeBotCommand(
       }
 
       case 'allmenu': {
-        const sections = COMMAND_CATEGORIES.map((cat) => {
+        const catIcons: Record<string, string> = {
+          'Core & Owner': '👑',
+          'All Downloaders': '⬇️',
+          'Privacy & Status': '🛡️',
+          'Group Management': '👥',
+          'Daily Utilities': '🧰',
+          'Islamic & Messaging': '🕌',
+        };
+        const sections = COMMAND_CATEGORIES.map((cat, idx) => {
           const items = COMMANDS_BY_CATEGORY[cat];
-          return `*${cat} (${items.length})*\n${items.map((c) => `${p}${c.name}`).join(', ')}`;
+          const icon = catIcons[cat] || '▸';
+          const stepNum = String(idx + 1).padStart(2, '0');
+          const rows: string[] = [];
+          for (let i = 0; i < items.length; i += 3) {
+            rows.push(
+              `┃ ${items
+                .slice(i, i + 3)
+                .map((c) => `▸ ${p}${c.name}`)
+                .join('  ')}`,
+            );
+          }
+          return `╭─〔 ${icon} *${stepNum}. ${cat.toUpperCase()} (${items.length})* 〕\n${rows.join('\n')}\n╰──────────────────`;
         }).join('\n\n');
+
         return {
           status: 'ok',
           reactEmoji: '🔥',
-          carouselDecks: buildAllMenuDecks(ctx),
-          text: `*BOT NAME  ~ ${botName}*\n*OWNER     ~ ${BOT_OWNER_NAME}*\nComplete *${COMMAND_CATALOG.length}* Fast Commands\n\n${sections}`,
+          sendSingleOwnerCard: true,
+          text: `╭━━〔 *ALL MENU* 〕━━╮\n┃ *BOT NAME  ~* ${botName}\n┃ *OWNER     ~* ${BOT_OWNER_NAME}\n┃ ⚡ Commands: *${COMMAND_CATALOG.length}* | Prefix: *${p}*\n┃ ⏱️ Uptime: *${formatUptime(ctx.uptimeSeconds)}* | Mode: *${ctx.settings.mode}*\n╰━━━━━━━━━━━━━━━━━━╯\n\n${sections}\n\n_Send *${p}menu* for interactive cards._`,
         };
       }
 
@@ -374,6 +414,23 @@ export async function executeBotCommand(
           reactEmoji: '👑',
           carouselDecks: [buildOwnerCarouselDeck(ctx)],
           text: `╭━━〔 *OFFICIAL OWNER* 〕━━╮\n┃ *BOT NAME  ~* ${botName}\n┃ *OWNER     ~* ${BOT_OWNER_NAME}\n┃ 📱 Number: *${ctx.settings.ownerNumber ? `+${ctx.settings.ownerNumber}` : 'Linked Session Owner'}*\n╰━━━━━━━━━━━━━━━━━━╯`,
+        };
+
+      case 'account':
+        return {
+          status: 'ok',
+          reactEmoji: '💚',
+          localImagePath: 'public/assets/easypaisa-qr.jpg',
+          imageDataUrl: '/assets/easypaisa-qr.jpg',
+          text: [
+            `╭━━〔 *EASYPAISA ACCOUNT* 〕━━╮`,
+            `┃ 🏦 *Account*  ~ Easypaisa`,
+            `┃ 👤 *Name*     ~ Muhammad Usman`,
+            `┃ 📱 *Number*   ~ 03204822390`,
+            `┃`,
+            `┃ ⚠️ *ALERT* ~ Just Easypaisa Karna Hai`,
+            `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+          ].join('\n'),
         };
 
       case 'uptime':
@@ -569,18 +626,18 @@ export async function executeBotCommand(
         if (!mode) {
           return {
             status: 'ok',
-            text: `*Anti-Delete:* ${ctx.settings.antiDelete ? `ON (${ctx.settings.antiDeleteMode.toUpperCase()})` : 'OFF'}\nUsage: *${p}antidelete on | dm | chat | off*`,
+            text: `*Anti-Delete:* ${ctx.settings.antiDelete ? `ON (${ctx.settings.antiDeleteMode === 'chat' ? 'SAME CHAT' : 'OWNER PERSONAL DM'})` : 'OFF'}\nUsage: *${p}antidelete on | dm | chat | off*`,
           };
         }
         if (mode === 'off') {
           ctx.updateSettings?.({ antiDelete: false });
           return { status: 'ok', text: '*Anti-Delete* is now *OFF*.' };
         }
-        if (mode === 'dm' || mode === 'inbox' || mode === 'private') {
+        if (mode === 'on' || mode === 'dm' || mode === 'inbox' || mode === 'private') {
           ctx.updateSettings?.({ antiDelete: true, antiDeleteMode: 'dm' });
-          return { status: 'ok', text: '*Anti-Delete* is *ON* (recovers privately to Owner DM).' };
+          return { status: 'ok', text: '*Anti-Delete* is *ON* — deleted messages will be sent privately to the Bot Owner personal chat.' };
         }
-        if (mode === 'on' || mode === 'chat' || mode === 'public') {
+        if (mode === 'chat' || mode === 'public') {
           ctx.updateSettings?.({ antiDelete: true, antiDeleteMode: 'chat' });
           return { status: 'ok', text: '*Anti-Delete* is *ON* (recovers in the same chat).' };
         }
@@ -607,7 +664,7 @@ export async function executeBotCommand(
       case 'statusreact': {
         const toggle = argStr.toLowerCase();
         if (!toggle) {
-          return { status: 'ok', text: `*Auto Status React:* ${ctx.settings.autoStatusReact ? 'ON' : 'OFF'} (${(ctx.settings.statusReactEmojis || ['💚', '🔥', '⚡']).join(' ')})` };
+          return { status: 'ok', text: `*Auto Status React:* ${ctx.settings.autoStatusReact ? 'ON' : 'OFF'} (${(ctx.settings.statusReactEmojis || ['💚']).join(' ')})` };
         }
         if (toggle !== 'on' && toggle !== 'off') return { status: 'error', text: `Usage: *${p}statusreact on|off*` };
         ctx.updateSettings?.({ autoStatusReact: toggle === 'on' });
@@ -615,7 +672,7 @@ export async function executeBotCommand(
       }
 
       case 'setstatusemoji': {
-        if (!argStr) return { status: 'error', text: `Usage: *${p}setstatusemoji 💚 🔥 ⚡ 👑 ❤️*` };
+        if (!argStr) return { status: 'error', text: `Usage: *${p}setstatusemoji 💚* (Green heart 💚 shows directly in WhatsApp "Viewed by")` };
         const emojis = argStr.split(/[\s,]+/).map((e) => e.trim()).filter((e) => e.length > 0 && e.length <= 8).slice(0, 12);
         if (emojis.length === 0) return { status: 'error', text: 'Provide at least one emoji.' };
         ctx.updateSettings?.({ statusReactEmojis: emojis, autoStatusReact: true });
@@ -628,6 +685,28 @@ export async function executeBotCommand(
         if (toggle !== 'on' && toggle !== 'off') return { status: 'error', text: `Usage: *${p}statussave on|off*` };
         ctx.updateSettings?.({ autoStatusSave: toggle === 'on' });
         return { status: 'ok', text: `*Auto Status Save* is now *${toggle.toUpperCase()}*.` };
+      }
+
+      case 'clearchannels': {
+        const mode = argStr.trim() || (rawCmd === 'channels' ? 'list' : 'all');
+        if (ctx.privacyAction && ctx.source === 'whatsapp') {
+          return {
+            status: 'ok',
+            reactEmoji: '🧹',
+            text: await ctx.privacyAction('clearchannels', mode),
+          };
+        }
+        return {
+          status: 'ok',
+          text: [
+            `╭━━〔 *WHATSAPP CHANNELS* 〕━━╮`,
+            `┃ 📋 *${p}channels*           ~ Joined channels ki list`,
+            `┃ 🧹 *${p}clearchannels all*  ~ Sab joined channels unfollow`,
+            `┃ 🔇 *${p}clearchannels mute* ~ Sab channels mute`,
+            `┃ 🎯 *${p}clearchannels 1*    ~ Specific channel unfollow`,
+            `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
+          ].join('\n'),
+        };
       }
 
       case 'autoread':
@@ -926,6 +1005,95 @@ export async function executeBotCommand(
       case 'dua': {
         const d = DUAS[argStr.toLowerCase()] ?? pickRandom(Object.values(DUAS));
         return { status: 'ok', text: `*Dua: ${d.title}*\n\n${d.ar}\n_${d.tr}_\n\nMeaning: ${d.en}` };
+      }
+
+      case 'sdua': {
+        const sub = argStr.toLowerCase();
+        const currentGroups = new Set<string>(ctx.settings.safarDuaGroups || []);
+        const enabledHere = currentGroups.has(ctx.chatId);
+
+        if (sub === 'on') {
+          if (!ctx.isGroup) {
+            return {
+              status: 'error',
+              text: `Daily auto *Safar Ki Dua* sirf WhatsApp Group ke liye hai.\nGroup ke andar ja kar *${p}sdua on* bhejein.`,
+            };
+          }
+          currentGroups.add(ctx.chatId);
+          ctx.updateSettings?.({ safarDuaGroups: [...currentGroups] });
+          return {
+            status: 'ok',
+            reactEmoji: '🤲',
+            text: [
+              `╭━━〔 *SAFAR KI DUA AUTO-SEND* 〕━━╮`,
+              `┃ ✅ *Status*   ~ ON`,
+              `┃ 🕛 *Schedule* ~ Rozana 12:00 AM (Pakistan Time)`,
+              `┃ 📖 *Format*   ~ Arabic + Urdu Tarjuma`,
+              `╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
+              ``,
+              formatSafarKiDuaMessage(),
+            ].join('\n'),
+          };
+        }
+
+        if (sub === 'off') {
+          if (!ctx.isGroup) {
+            return {
+              status: 'error',
+              text: `Group ke andar ja kar *${p}sdua off* bhejein.`,
+            };
+          }
+          currentGroups.delete(ctx.chatId);
+          ctx.updateSettings?.({ safarDuaGroups: [...currentGroups] });
+          return {
+            status: 'ok',
+            reactEmoji: '🛑',
+            text: `╭━━〔 *SAFAR KI DUA AUTO-SEND* 〕━━╮\n┃ 🛑 *Status* ~ OFF (is group ke liye band kar di gayi hai)\n╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
+          };
+        }
+
+        if (sub === 'test') {
+          const pkNow = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'Asia/Karachi',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true,
+          }).format(new Date());
+          return {
+            status: 'ok',
+            reactEmoji: '🤲',
+            text: [
+              `╭━━〔 *SAFAR KI DUA • TEST* 〕━━╮`,
+              `┃ ✅ *Test Delivery* ~ OK`,
+              `┃ 🇵🇰 *PKT Now*       ~ ${pkNow}`,
+              `┃ 🕛 *Auto Schedule* ~ 12:00 AM PKT`,
+              `┃ 👥 *Active Groups* ~ ${currentGroups.size}`,
+              `╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
+              ``,
+              formatSafarKiDuaMessage(),
+            ].join('\n'),
+          };
+        }
+
+        if (sub === 'status' || sub === 'list') {
+          return {
+            status: 'ok',
+            text: [
+              `╭━━〔 *SAFAR KI DUA STATUS* 〕━━╮`,
+              `┃ 📍 *This Chat*     ~ ${enabledHere ? 'ON (12:00 AM PKT)' : 'OFF'}`,
+              `┃ 👥 *Active Groups* ~ ${currentGroups.size}`,
+              `┃ ⚙️ *Commands*      ~ ${p}sdua on | off | test`,
+              `╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
+            ].join('\n'),
+          };
+        }
+
+        return {
+          status: 'ok',
+          reactEmoji: '🤲',
+          text: `${formatSafarKiDuaMessage()}\n\n_Group mein rozana raat 12:00 AM (PKT) auto-send ke liye *${p}sdua on*, band karne ke liye *${p}sdua off*, ya test ke liye *${p}sdua test* bhejein._`,
+        };
       }
 
       case 'surah': {

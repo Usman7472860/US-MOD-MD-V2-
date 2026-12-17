@@ -140,7 +140,7 @@ export function SessionsManager({
         .slice(0, 12);
       const finalSettings: SessionSettings = {
         ...draftSettings,
-        statusReactEmojis: parsedEmojis.length > 0 ? parsedEmojis : ['💚', '🔥', '⚡', '👑'],
+        statusReactEmojis: parsedEmojis.length > 0 ? parsedEmojis : ['💚'],
       };
       await onSaveSettings(selected.id, draftLabel, finalSettings);
       setDraftSettings(finalSettings);

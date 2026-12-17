@@ -330,11 +330,28 @@ export default function App() {
     }
   }
 
-  async function handleToggleCommand(name: string, disabled: boolean) {
+  async function handleToggleSessionCommands(
+    sessionId: string | null,
+    names: string[],
+    disabled: boolean,
+  ) {
+    if (sessionId) {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/commands/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names, disabled }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { session: BotSessionInfo };
+        upsertSession(data.session);
+      }
+      return;
+    }
+
     const res = await fetch('/api/commands/toggle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, disabled }),
+      body: JSON.stringify({ names, disabled }),
     });
     if (res.ok) {
       const data = (await res.json()) as { disabledCommands: string[] };
@@ -687,8 +704,7 @@ export default function App() {
             <CommandsExplorer
               sessions={sessions}
               disabledCommands={disabledCommands}
-              isAdmin={isAdmin}
-              onToggleCommand={handleToggleCommand}
+              onToggleSessionCommands={handleToggleSessionCommands}
             />
           ) : activeTab === 'sessions' ? (
             <SessionsManager

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   generateWAMessageFromContent,
+  jidNormalizedUser,
   prepareWAMessageMedia,
   type BinaryNode,
   type proto,
@@ -178,7 +179,7 @@ export function buildCategoryCarouselDeck(
 
   return {
     headerTitle: `${botName} — ${category}`,
-    body: `╭━━〔 *${category.toUpperCase()}* 〕━━╮\n┃ *BOT NAME  ~* ${botName}\n┃ *OWNER     ~* ${BOT_OWNER_NAME}\n┃ Commands: *${cmds.length}* · Pages: *${pageCount}*\n╰━━━━━━━━━━━━━━━━━━━━╯`,
+    body: `╭━━〔 *${category.toUpperCase()}* 〕━━╮\n┃ *BOT NAME  ~* ${botName}\n┃ *OWNER     ~* ${BOT_OWNER_NAME}\n┃ Commands: *${cmds.length}* · Pages: *${pageCount}*\n╰━━━━━━━━━━━━━━━━━━━╯`,
     footer: `BOT NAME  ~ ${botName}\nOWNER     ~ ${BOT_OWNER_NAME}`,
     cards,
   };
@@ -267,9 +268,47 @@ export function buildOwnerCarouselDeck(ctx: CommandExecutionContext): MenuCarous
 }
 
 /**
- * Sends one or more horizontal swipeable carousel decks to WhatsApp using
- * Baileys v7 native interactiveMessage.carouselMessage + cached uploaded image headers.
- * Automatically falls back to styled image + text if interactive send fails.
+ * Sends ONE single clean Owner Pic + full step-by-step caption card (used by .allmenu).
+ * Works 100% reliably on WhatsApp Business, Normal WhatsApp, iOS, Android, and Web.
+ */
+export async function sendSingleOwnerCardToWhatsApp(
+  sock: WASocket,
+  chatId: string,
+  captionText: string,
+  quoted?: WAMessage,
+  trackId?: (id: string) => void,
+): Promise<boolean> {
+  const safeCaption = captionText.slice(0, 4000);
+  try {
+    const heroBuf = getArtworkBuffer('hero');
+    if (heroBuf) {
+      const sent = await sock.sendMessage(
+        chatId,
+        { image: heroBuf, caption: safeCaption },
+        quoted ? { quoted } : undefined,
+      );
+      if (sent?.key?.id && trackId) trackId(sent.key.id);
+      return true;
+    }
+    if (safeCaption) {
+      const sent = await sock.sendMessage(
+        chatId,
+        { text: safeCaption },
+        quoted ? { quoted } : undefined,
+      );
+      if (sent?.key?.id && trackId) trackId(sent.key.id);
+      return true;
+    }
+  } catch {
+    // Fall through to plain text sender in waManager
+  }
+  return false;
+}
+
+/**
+ * Sends a guaranteed-visible Owner Pic menu card first (so WhatsApp Business NEVER drops
+ * .menu, .alive, or .owner), then sends native interactive carousel cards best-effort
+ * for WhatsApp clients that render carousel decks.
  */
 export async function sendCarouselDecksToWhatsApp(
   sock: WASocket,
@@ -279,12 +318,24 @@ export async function sendCarouselDecksToWhatsApp(
   quoted?: WAMessage,
   trackId?: (id: string) => void,
 ): Promise<boolean> {
+  // 1. Always deliver the compact Owner Pic + Menu card so WhatsApp Business shows .menu 100% reliably
+  const primarySent = await sendSingleOwnerCardToWhatsApp(
+    sock,
+    chatId,
+    fallbackText,
+    quoted,
+    trackId,
+  );
+
+  // 2. Also attempt interactive swipeable carousel cards (rendered on standard WhatsApp builds)
   try {
     const heroImg = await getUploadedHeaderImage(sock, 'hero');
     const emblemImg = await getUploadedHeaderImage(sock, 'emblem');
-    if (!heroImg && !emblemImg) return false;
+    if (!heroImg && !emblemImg) {
+      return primarySent;
+    }
 
-    const userJid = sock.user?.id || chatId;
+    const userJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : chatId;
 
     for (const deck of decks) {
       const protoCards = deck.cards.slice(0, 10).map((card) => {
@@ -372,21 +423,6 @@ export async function sendCarouselDecksToWhatsApp(
 
     return true;
   } catch {
-    // Graceful fallback: send brand artwork + crisp text menu so command NEVER fails
-    try {
-      const heroBuf = getArtworkBuffer('hero');
-      if (heroBuf) {
-        const sent = await sock.sendMessage(
-          chatId,
-          { image: heroBuf, caption: fallbackText.slice(0, 4000) },
-          quoted ? { quoted } : undefined,
-        );
-        if (sent?.key?.id && trackId) trackId(sent.key.id);
-        return true;
-      }
-    } catch {
-      // Fall through to plain text sender in waManager
-    }
-    return false;
+    return primarySent;
   }
 }

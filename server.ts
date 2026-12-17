@@ -230,13 +230,45 @@ app.get('/api/commands', (_req, res) => {
 });
 
 app.post('/api/commands/toggle', (req, res) => {
-  const body = req.body as { name?: string; disabled?: boolean };
-  if (typeof body.name !== 'string' || typeof body.disabled !== 'boolean') {
+  const body = req.body as { name?: string; names?: string[]; disabled?: boolean };
+  if (typeof body.disabled !== 'boolean') {
     res.status(400).json({ error: 'Invalid toggle payload.' });
     return;
   }
-  waManager.setCommandDisabled(body.name, body.disabled);
-  res.json({ disabledCommands: waManager.getDisabledCommands() });
+  if (Array.isArray(body.names)) {
+    waManager.setCommandsBulk(body.names, body.disabled);
+    res.json({ disabledCommands: waManager.getDisabledCommands() });
+    return;
+  }
+  if (typeof body.name === 'string') {
+    waManager.setCommandDisabled(body.name, body.disabled);
+    res.json({ disabledCommands: waManager.getDisabledCommands() });
+    return;
+  }
+  res.status(400).json({ error: 'Invalid toggle payload.' });
+});
+
+app.post('/api/sessions/:id/commands/toggle', (req, res) => {
+  try {
+    const body = req.body as { name?: string; names?: string[]; disabled?: boolean };
+    if (typeof body.disabled !== 'boolean') {
+      res.status(400).json({ error: 'Invalid command toggle payload.' });
+      return;
+    }
+    const list = Array.isArray(body.names)
+      ? body.names
+      : typeof body.name === 'string'
+        ? [body.name]
+        : [];
+    if (list.length === 0) {
+      res.status(400).json({ error: 'Provide a command name or list of command names.' });
+      return;
+    }
+    const session = waManager.setSessionCommandsBulk(req.params.id, list, body.disabled);
+    res.json({ session });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to toggle session command.' });
+  }
 });
 
 app.post('/api/commands/test', async (req, res) => {
